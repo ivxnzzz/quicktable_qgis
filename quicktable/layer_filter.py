@@ -45,6 +45,7 @@ from .dialogs import (
     AddFieldDialog,
     AutofillDialog,
     BulkEditDialog,
+    CalculateDialog,
     DeleteFieldsDialog,
     FindReplaceDialog,
     FontPreviewDelegate,
@@ -59,16 +60,20 @@ from .preview_panel import (
 )
 
 from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout,
-                                 QComboBox, QLineEdit, QTableWidget,
-                                 QTableWidgetItem, QLabel, QPushButton, QToolButton,
+                                 QComboBox, QLineEdit, QPlainTextEdit, QAbstractSpinBox,
+                                 QTableWidget, QTableWidgetItem, QLabel, QPushButton, QToolButton,
                                  QAbstractItemView, QAbstractButton, QFileDialog, QApplication,
                                  QCheckBox, QMessageBox, QFrame,
                                  QListWidget, QListWidgetItem, QDialogButtonBox,
                                  QMenu, QInputDialog, QSplitter)
+try:
+    from qgis.PyQt.QtWidgets import QShortcut
+except ImportError:
+    from qgis.PyQt.QtGui import QShortcut
 from qgis.PyQt.QtCore import (Qt, QTimer, QSettings, QMetaType, QSize, QPoint,
                               QItemSelection, QItemSelectionModel)
-from qgis.PyQt.QtGui import QAction, QColor, QIcon, QFont, QFontDatabase, QFontMetrics, QBrush
-from qgis.core import (QgsProject, QgsMapLayer, QgsFeatureRequest,
+from qgis.PyQt.QtGui import QAction, QColor, QIcon, QFont, QFontDatabase, QFontMetrics, QBrush, QKeySequence
+from qgis.core import (QgsProject, QgsMapLayer, QgsFeatureRequest, QgsFields,
                        QgsExpression, QgsApplication, QgsVectorDataProvider,
                        QgsTask, QgsVectorLayerFeatureSource, QgsRectangle,
                        QgsCoordinateTransform, QgsCsException,
@@ -145,6 +150,7 @@ class FinderDialog(QDialog):
         self.fields = []
         self.sort_field = None
         self.sort_order = Qt.SortOrder.AscendingOrder
+        self.sort_specs = []
         self.column_delegates = {}
         self.applying_column_layout = False
         self.layout_settings_key = None
@@ -169,6 +175,7 @@ class FinderDialog(QDialog):
         self.pending_selection = set()
         self.syncing_map_selection = False
         self.selected_scope_ids = None
+        self.frozen_selected_ids = None
         self._pending_initial_scope = None
         self.nearby_origin_ids = None
         self.nearby_match_ids = None
@@ -192,6 +199,8 @@ class FinderDialog(QDialog):
         self.hooked_undo_stack = None
         self.hooked_canvas = None
         self.watched_layer_validity = {}
+        self._layers_dirty = False
+        self._refresh_pending = False
         self.own_edit = False
         self.edit_failure = None
         saved = str(QSettings().value("LayerFilter/theme", QSettings().value("ParcelFinder/theme", "light")))
@@ -312,6 +321,10 @@ class FinderDialog(QDialog):
         self.btn_delete.setAutoDefault(False)
         self.btn_delete.setEnabled(False)
         self.multi_cb = QCheckBox("Multi-select")
+        self.lock_selection_cb = QCheckBox("Lock selection")
+        self.lock_selection_cb.setToolTip(
+            "Keep the current selection unchanged when clicking rows, editing cells, or clicking in Features Preview"
+        )
         self.scope_combo = QComboBox()
         self.scope_combo.setObjectName("scopePicker")
         self.scope_combo.addItem("All features", "all")
@@ -319,6 +332,11 @@ class FinderDialog(QDialog):
         self.scope_combo.addItem("Visible on map", "visible")
         self.scope_combo.addItem("Edited and new", "edited")
         self.scope_combo.setToolTip("Show all features, the QGIS selection, features in the map extent, or unsaved edits")
+        self.freeze_selected_cb = QCheckBox("Freeze list")
+        self.freeze_selected_cb.setToolTip(
+            "Keep this list of selected rows visible while clicking individual features to inspect, edit, or zoom"
+        )
+        self.freeze_selected_cb.hide()
         self.multi_cb.setToolTip("Click rows to toggle selection without holding Ctrl. Turn off to use Ctrl/Shift selection.")
         self.selection_status = QLabel("0 selected")
         self.btn_select.setToolTip("Select all rows on the current page, on the table and map")
@@ -326,6 +344,7 @@ class FinderDialog(QDialog):
         self.btn_bulk = QPushButton("Bulk edit…")
         self.btn_autofill = QPushButton("Autofill…")
         self.btn_replace = QPushButton("Find and replace…")
+        self.btn_calculate = QPushButton("Calculate…")
         self.btn_fields = QPushButton("Fields ▾")
         self.btn_fields.setObjectName("fieldsButton")
         self.fields_menu = QMenu(self.btn_fields)
@@ -340,7 +359,9 @@ class FinderDialog(QDialog):
         for widget in (self.btn_columns, self.btn_select, self.btn_unselect):
             tools.addWidget(widget)
         tools.addWidget(self.multi_cb)
+        tools.addWidget(self.lock_selection_cb)
         tools.addWidget(self.scope_combo)
+        tools.addWidget(self.freeze_selected_cb)
         tools.addStretch(1)
         tools.addWidget(self.selection_status)
         tools.addSpacing(6)
@@ -362,7 +383,7 @@ class FinderDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.table.horizontalHeader().setToolTip("Click a column name to sort; click its filter below for filtering and column options. Drag a border to resize.")
+        self.table.horizontalHeader().setToolTip("Click a column name to sort (Shift-click for secondary sort); click its filter below for filtering and column options. Drag a border to resize.")
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(True)
         self.table.verticalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -431,6 +452,7 @@ class FinderDialog(QDialog):
         erow.addWidget(self.btn_bulk)
         erow.addWidget(self.btn_autofill)
         erow.addWidget(self.btn_replace)
+        erow.addWidget(self.btn_calculate)
         erow.addWidget(self.btn_fields)
         erow.addWidget(self.btn_delete)
         erow.addStretch(1)
@@ -498,15 +520,18 @@ class FinderDialog(QDialog):
         self.btn_bulk.clicked.connect(self.bulk_edit)
         self.btn_autofill.clicked.connect(self.autofill)
         self.btn_replace.clicked.connect(self.find_replace)
+        self.btn_calculate.clicked.connect(self.calculate_field)
         self.btn_add_field.triggered.connect(self.add_field)
         self.btn_delete_field.triggered.connect(self.delete_field)
         self.btn_fields.clicked.connect(lambda: self.fields_menu.popup(
             self.btn_fields.mapToGlobal(QPoint(0, self.btn_fields.height()))))
         self.btn_nearby.toggled.connect(self.set_nearby_preview_enabled)
         self.scope_combo.currentIndexChanged.connect(self.on_scope_changed)
+        self.freeze_selected_cb.toggled.connect(self.set_selected_scope_frozen)
         self.btn_saved_filters.clicked.connect(self.saved_filters_menu)
         self.btn_clear_filters.clicked.connect(self.clear_filters)
         self.multi_cb.toggled.connect(self.set_multi_selection)
+        self.lock_selection_cb.toggled.connect(self.set_selection_locked)
         self.btn_copy.clicked.connect(self.copy_rows)
         self.btn_csv.clicked.connect(self.export_csv)
         self.edit_cb.toggled.connect(self.on_edit_toggled)
@@ -517,10 +542,11 @@ class FinderDialog(QDialog):
         self.btn_discard.clicked.connect(self.discard_edits)
         self.btn_undo.clicked.connect(lambda: self.change_undo_stack(False))
         self.btn_redo.clicked.connect(lambda: self.change_undo_stack(True))
+        self._install_shortcuts()
 
         # Keep the chosen layer while tracking project layer availability.
         QgsProject.instance().layersAdded.connect(self.on_layers_changed)
-        QgsProject.instance().layersRemoved.connect(self.on_layers_changed)
+        QgsProject.instance().layersRemoved.connect(self.on_layers_removed)
         canvas = self.iface.mapCanvas() if self.iface and hasattr(self.iface, "mapCanvas") else None
         if canvas is not None and hasattr(canvas, "extentsChanged"):
             self.hooked_canvas = canvas
@@ -533,6 +559,53 @@ class FinderDialog(QDialog):
         if self.pinned:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
+
+    def _install_shortcuts(self):
+        """Attach dialog-local keyboard shortcuts without affecting QGIS global bindings."""
+        self.shortcut_find = QShortcut(QKeySequence.StandardKey.Find, self)
+        self.shortcut_find.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.shortcut_find.activated.connect(self.focus_search)
+
+        self.shortcut_save = QShortcut(QKeySequence.StandardKey.Save, self)
+        self.shortcut_save.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.shortcut_save.activated.connect(self._shortcut_save_edits)
+
+        self.shortcut_undo = QShortcut(QKeySequence.StandardKey.Undo, self)
+        self.shortcut_undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.shortcut_undo.activated.connect(lambda: self._shortcut_undo_redo(False))
+
+        self.shortcut_redo = QShortcut(QKeySequence.StandardKey.Redo, self)
+        self.shortcut_redo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.shortcut_redo.activated.connect(lambda: self._shortcut_undo_redo(True))
+
+        self.shortcut_redo_alt = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self.shortcut_redo_alt.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.shortcut_redo_alt.activated.connect(lambda: self._shortcut_undo_redo(True))
+
+        self.shortcut_copy = QShortcut(QKeySequence.StandardKey.Copy, self.table)
+        self.shortcut_copy.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self.shortcut_copy.activated.connect(self._shortcut_copy_rows)
+
+    def focus_search(self):
+        self.edit.setFocus()
+        self.edit.selectAll()
+
+    def _shortcut_save_edits(self):
+        if self.btn_save.isEnabled():
+            self.save_edits()
+
+    def _shortcut_copy_rows(self):
+        if self.btn_copy.isEnabled():
+            self.copy_rows()
+
+    def _shortcut_undo_redo(self, redo):
+        focused = QApplication.focusWidget()
+        if isinstance(focused, (QLineEdit, QPlainTextEdit)):
+            (focused.redo if redo else focused.undo)()
+            return
+        if isinstance(focused, QAbstractSpinBox):
+            return
+        self.change_undo_stack(redo)
 
     @staticmethod
     def toolbar_separator():
@@ -577,11 +650,13 @@ class FinderDialog(QDialog):
             self.cancel_statistics()
             self.statistics_strip.set_state("empty", message="Choose a layer")
             return
-        if self.result_ids is None or self.table.columnCount() != len(self.fields):
+        layer_fields = layer.fields()
+        if (self.result_ids is None or self.table.columnCount() != len(self.fields)
+                or list(layer_fields.names()) != self.fields):
             self.cancel_statistics()
             self.statistics_strip.set_state("loading", message="Waiting for results…")
             return
-        columns = [(index, field_kind(layer.fields()[index]) in ("integer", "number"))
+        columns = [(index, field_kind(layer_fields[index]) in ("integer", "number"))
                    for index in range(len(self.fields)) if not self.table.isColumnHidden(index)]
         key = (layer.id(), self.query_version, tuple(columns))
         if key == self.statistics_key:
@@ -633,12 +708,16 @@ class FinderDialog(QDialog):
         self.setFont(QFont(self.font_family, self.font_size))
         self.setStyleSheet(build_css(self.theme, self.font_family, self.font_size))
         if self.nearby_preview_dialog is not None and hasattr(self.nearby_preview_dialog, 'canvas'):
-            self.nearby_preview_dialog.canvas.setCanvasColor(QColor(THEMES[self.theme]["surface"]))
-            if isinstance(self.nearby_preview_dialog, NearbyPreviewPanel):
-                self.nearby_preview_dialog.refresh_feature_bands()
-                self.nearby_preview_dialog.update_labels()
+            preview_layer_id = getattr(self.nearby_preview_dialog, 'layer_id', None)
+            if preview_layer_id is not None and QgsProject.instance().mapLayer(preview_layer_id) is None:
+                self.close_nearby_preview()
             else:
-                self.nearby_preview_dialog.canvas.refresh()
+                self.nearby_preview_dialog.canvas.setCanvasColor(QColor(THEMES[self.theme]["surface"]))
+                if isinstance(self.nearby_preview_dialog, NearbyPreviewPanel):
+                    self.nearby_preview_dialog.refresh_feature_bands()
+                    self.nearby_preview_dialog.update_labels()
+                else:
+                    self.nearby_preview_dialog.canvas.refresh()
         for button, name in ((self.btn_settings, "settings"), (self.btn_refresh, "refresh"),
                              (self.btn_undo, "undo"), (self.btn_redo, "redo"),
                              (self.btn_copy, "copy"), (self.btn_csv, "export"),
@@ -874,22 +953,56 @@ class FinderDialog(QDialog):
         else:
             row.value.setFocus(Qt.FocusReason.PopupFocusReason)
 
+    def active_sort_specs(self):
+        """Return valid (field_name, Qt.SortOrder) sort clauses, keeping sort_field/sort_order in sync."""
+        specs = [(name, order) for name, order in self.sort_specs if name in self.fields]
+        if self.sort_field in self.fields:
+            if not specs or specs[0][0] != self.sort_field:
+                specs = [(self.sort_field, self.sort_order)] + [
+                    (name, order) for name, order in specs if name != self.sort_field
+                ]
+            else:
+                specs[0] = (self.sort_field, self.sort_order)
+        elif self.sort_field is None and specs:
+            specs = []
+        return specs
+
     def sort_filter_column(self, row, order):
         name = row.field.currentText()
         if name in self.fields:
             self.sort_field = name
             self.sort_order = order
+            self.sort_specs = [(name, order)]
             self.page = 0
             self.run_search()
         row.widget.hide()
 
-    def sort_header_column(self, column):
+    def sort_header_column(self, column, extend=None):
         if column < 0 or column >= len(self.fields):
             return
         name = self.fields[column]
-        order = Qt.SortOrder.DescendingOrder if self.sort_field == name and self.sort_order == Qt.SortOrder.AscendingOrder else Qt.SortOrder.AscendingOrder
-        self.sort_field = name
-        self.sort_order = order
+        if extend is None:
+            extend = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        specs = self.active_sort_specs()
+        if extend and specs:
+            existing = next((i for i, (field_name, _order) in enumerate(specs) if field_name == name), -1)
+            if existing >= 0:
+                prev_order = specs[existing][1]
+                new_order = (Qt.SortOrder.DescendingOrder
+                             if prev_order == Qt.SortOrder.AscendingOrder
+                             else Qt.SortOrder.AscendingOrder)
+                specs[existing] = (name, new_order)
+            else:
+                specs.append((name, Qt.SortOrder.AscendingOrder))
+            self.sort_specs = specs
+            self.sort_field, self.sort_order = specs[0]
+        else:
+            order = (Qt.SortOrder.DescendingOrder
+                     if self.sort_field == name and self.sort_order == Qt.SortOrder.AscendingOrder
+                     else Qt.SortOrder.AscendingOrder)
+            self.sort_field = name
+            self.sort_order = order
+            self.sort_specs = [(name, order)]
         self.page = 0
         self.run_search()
 
@@ -1217,15 +1330,18 @@ class FinderDialog(QDialog):
 
         buttons.accepted.connect(accept)
         buttons.rejected.connect(dialog.reject)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            hidden = [columns.item(i).text() for i in range(columns.count())
-                      if columns.item(i).checkState() != Qt.CheckState.Checked]
-            key = self.column_settings_key()
-            if key:
-                QSettings().setValue(key, hidden)
-            self.apply_column_visibility()
-            self.apply_column_layout()
-            self.refresh_statistics()
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                hidden = [columns.item(i).text() for i in range(columns.count())
+                          if columns.item(i).checkState() != Qt.CheckState.Checked]
+                key = self.column_settings_key()
+                if key:
+                    QSettings().setValue(key, hidden)
+                self.apply_column_visibility()
+                self.apply_column_layout()
+                self.refresh_statistics()
+        finally:
+            dialog.deleteLater()
 
     def shutdown(self):
         self.closing = True
@@ -1251,7 +1367,7 @@ class FinderDialog(QDialog):
             task.cancel()
         self.value_tasks.clear()
         for sig, slot in ((QgsProject.instance().layersAdded, self.on_layers_changed),
-                          (QgsProject.instance().layersRemoved, self.on_layers_changed)):
+                          (QgsProject.instance().layersRemoved, self.on_layers_removed)):
             try:
                 sig.disconnect(slot)
             except (TypeError, RuntimeError):
@@ -1282,6 +1398,7 @@ class FinderDialog(QDialog):
             self._pending_initial_scope = None
 
     def rebuild_layer_list(self, prefer_id=None, refresh_current=True):
+        self._layers_dirty = False
         keep = prefer_id or self.layer.currentData()
         previous = self.hooked_id
         vectors = [layer for layer in QgsProject.instance().mapLayers().values()
@@ -1334,6 +1451,31 @@ class FinderDialog(QDialog):
     def on_layers_changed(self, *args):
         if self.isVisible():
             self.rebuild_layer_list()
+        else:
+            self._layers_dirty = True
+
+    def on_layers_removed(self, layer_ids=()):
+        removed = set(layer_ids or ())
+        if self.nearby_preview_dialog is not None:
+            preview_layer_id = getattr(self.nearby_preview_dialog, "layer_id", None)
+            if not removed or preview_layer_id in removed:
+                self.cancel_nearby()
+        if self.hooked_id is not None and (not removed or self.hooked_id in removed):
+            self.unhook_layer()
+            self.invalidate_results()
+        for layer_id in list(self.watched_layer_validity):
+            if not removed or layer_id in removed:
+                layer = self.watched_layer_validity.pop(layer_id, None)
+                if layer is not None:
+                    for signal_name in ("isValidChanged", "dataSourceChanged"):
+                        try:
+                            getattr(layer, signal_name).disconnect(self.schedule_layer_list_refresh)
+                        except (AttributeError, TypeError, RuntimeError):
+                            pass
+        if self.isVisible():
+            self.rebuild_layer_list()
+        else:
+            self._layers_dirty = True
 
     def current_layer(self):
         lid = self.layer.currentData()
@@ -1341,6 +1483,7 @@ class FinderDialog(QDialog):
         return layer if layer is not None and layer.type() == QgsMapLayer.LayerType.VectorLayer and layer.isValid() else None
 
     def on_layer_changed(self, *args):
+        self._refresh_pending = False
         self.pending_preview_focus = None
         self._column_layout_dirty = True
         self.selection_filter_timer.stop()
@@ -1350,6 +1493,11 @@ class FinderDialog(QDialog):
             self.set_scope(self._pending_initial_scope, run=False)
         else:
             self.reset_scope_control()
+        if self.lock_selection_cb.isChecked():
+            self.lock_selection_cb.blockSignals(True)
+            self.lock_selection_cb.setChecked(False)
+            self.lock_selection_cb.blockSignals(False)
+            self.apply_table_selection_mode()
         self.filter_timer.stop()
         self.pending_cascade_start = None
         self.search_timer.stop()
@@ -1432,10 +1580,14 @@ class FinderDialog(QDialog):
         self.invalidate_nearby_after_layer_change()
         self.invalidate_results()
         if self.isVisible():
+            self._refresh_pending = False
             self.timer.start()
+        else:
+            self._refresh_pending = True
 
     def soft_refresh(self, *args):
         """Re-read fields and value lists, keeping the current choices if they still exist."""
+        self._refresh_pending = False
         self.edit_failure = None
         self._column_layout_dirty = True
         self.invalidate_nearby_after_layer_change()
@@ -1698,6 +1850,44 @@ class FinderDialog(QDialog):
         self.scope_combo.setCurrentIndex(index if index >= 0 else 0)
         self.scope_combo.blockSignals(False)
         self.selected_scope_ids = None
+        self._clear_frozen_selection()
+        self._sync_freeze_control()
+
+    def _clear_frozen_selection(self):
+        self.frozen_selected_ids = None
+        if self.freeze_selected_cb.isChecked():
+            blocked = self.freeze_selected_cb.blockSignals(True)
+            self.freeze_selected_cb.setChecked(False)
+            self.freeze_selected_cb.blockSignals(blocked)
+
+    def _sync_freeze_control(self):
+        is_selected_scope = self.current_scope() == "selected"
+        self.freeze_selected_cb.setVisible(is_selected_scope)
+        if not is_selected_scope:
+            self._clear_frozen_selection()
+
+    def set_selected_scope_frozen(self, frozen):
+        if self.current_scope() != "selected":
+            self._clear_frozen_selection()
+            return
+        layer = self.current_layer()
+        if frozen:
+            if self.selected_scope_ids is not None:
+                self.frozen_selected_ids = tuple(self.selected_scope_ids)
+            elif layer is not None:
+                self.frozen_selected_ids = tuple(sorted(layer.selectedFeatureIds()))
+            else:
+                self.frozen_selected_ids = ()
+            self.selection_filter_timer.stop()
+            self.status.setText(
+                "Selected list frozen ({} feature(s)). Click rows to inspect, edit, or zoom."
+                .format(len(self.frozen_selected_ids))
+            )
+        else:
+            self.frozen_selected_ids = None
+            self.selected_scope_ids = tuple(sorted(layer.selectedFeatureIds())) if layer else ()
+            self.page = 0
+            self.run_search()
 
     def update_scope_options(self):
         """Enable map-extent filtering only for spatial layers."""
@@ -1730,6 +1920,9 @@ class FinderDialog(QDialog):
         self.scope_combo.blockSignals(True)
         self.scope_combo.setCurrentIndex(max(0, idx))
         self.scope_combo.blockSignals(False)
+        if scope != "selected":
+            self._clear_frozen_selection()
+        self._sync_freeze_control()
         self.selected_scope_ids = tuple(sorted(layer.selectedFeatureIds())) if scope == "selected" and layer else None
         self.page = 0
         if run:
@@ -1756,8 +1949,11 @@ class FinderDialog(QDialog):
             canvas_crs = canvas.mapSettings().destinationCrs()
             layer_crs = layer.crs()
             if canvas_crs.isValid() and layer_crs.isValid() and canvas_crs != layer_crs:
-                extent = QgsCoordinateTransform(canvas_crs, layer_crs, QgsProject.instance()).transformBoundingBox(extent)
-        if extent.isNull() or extent.isEmpty():
+                try:
+                    extent = QgsCoordinateTransform(canvas_crs, layer_crs, QgsProject.instance()).transformBoundingBox(extent)
+                except QgsCsException:
+                    return ()
+        if extent.isNull() or extent.isEmpty() or not extent.isFinite():
             return ()
         return (float(extent.xMinimum()), float(extent.yMinimum()),
                 float(extent.xMaximum()), float(extent.yMaximum()))
@@ -1766,6 +1962,9 @@ class FinderDialog(QDialog):
         """Return (filter_fids, filter_rect) for the currently selected scope."""
         scope = self.current_scope()
         if scope == "selected":
+            if self.freeze_selected_cb.isChecked() and self.frozen_selected_ids is not None:
+                self.selected_scope_ids = self.frozen_selected_ids
+                return self.frozen_selected_ids, None
             self.selected_scope_ids = tuple(sorted(layer.selectedFeatureIds())) if layer else ()
             return self.selected_scope_ids, None
         self.selected_scope_ids = None
@@ -1785,9 +1984,17 @@ class FinderDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self.closing and (self.current_scope() == "visible"
-                                 or (self.result_ids is None and self.current_layer() is not None
-                                     and self.query_task is None and not self.timer.isActive())):
+        if self.closing:
+            return
+        if self._layers_dirty:
+            self.rebuild_layer_list(refresh_current=self._refresh_pending or self.result_ids is None)
+            return
+        if self._refresh_pending:
+            self.soft_refresh()
+            return
+        if (self.current_scope() == "visible"
+                or (self.result_ids is None and self.current_layer() is not None
+                    and self.query_task is None and not self.timer.isActive())):
             self.run_search()
 
     def invalidate_nearby_after_layer_change(self):
@@ -1956,9 +2163,11 @@ class FinderDialog(QDialog):
         if name in entries and QMessageBox.question(self, "Replace saved filters", "Replace '{}'?".format(name),
                                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
+        sort_specs = self.active_sort_specs()
         entries[name] = {"search": self.edit.text(),
             "hidden_columns": [field for i, field in enumerate(self.fields) if self.table.isColumnHidden(i)],
             "sort_field": self.sort_field, "sort_descending": self.sort_order == Qt.SortOrder.DescendingOrder,
+            "sort_specs": [[field_name, order == Qt.SortOrder.DescendingOrder] for field_name, order in sort_specs],
             "filters": [
             {"field": row.field.currentText(), "operator": row.operator.currentText(),
              "value": row.value.currentText(), "values": list(row.value.selected_values),
@@ -1985,12 +2194,28 @@ class FinderDialog(QDialog):
             QSettings().setValue(self.column_settings_key(), hidden)
             self._column_layout_dirty = True
             self.apply_column_visibility()
-        if "sort_field" in saved:
+        if "sort_specs" in saved and isinstance(saved["sort_specs"], list):
+            restored_specs = []
+            for entry in saved["sort_specs"]:
+                if isinstance(entry, list) and len(entry) == 2:
+                    sfield, sdesc = entry
+                    if sfield in self.fields:
+                        restored_specs.append((sfield, Qt.SortOrder.DescendingOrder if sdesc else Qt.SortOrder.AscendingOrder))
+                    elif sfield:
+                        missing.append(str(sfield))
+            self.sort_specs = restored_specs
+            if restored_specs:
+                self.sort_field, self.sort_order = restored_specs[0]
+            else:
+                self.sort_field = None
+                self.sort_order = Qt.SortOrder.AscendingOrder
+        elif "sort_field" in saved:
             sort_field = saved.get("sort_field")
             if sort_field and sort_field not in self.fields:
                 missing.append(str(sort_field))
             self.sort_field = sort_field if sort_field in self.fields else None
             self.sort_order = Qt.SortOrder.DescendingOrder if saved.get("sort_descending") else Qt.SortOrder.AscendingOrder
+            self.sort_specs = [(self.sort_field, self.sort_order)] if self.sort_field else []
         self.filter_timer.stop()
         self.filters_ready = False
         try:
@@ -2071,8 +2296,11 @@ class FinderDialog(QDialog):
     def update_pager(self):
         size = self.page_size.currentData()
         self.btn_select.setText("Select page" if size else "Select all")
-        self.btn_select.setToolTip("Select every row on this page on the table and map" if size else
-                                   "Select all matching results on the table and map")
+        if self.lock_selection_cb.isChecked():
+            self.btn_select.setToolTip("Unlock selection to change selected features")
+        else:
+            self.btn_select.setToolTip("Select every row on this page on the table and map" if size else
+                                       "Select all matching results on the table and map")
         self.update_zoom_button()
         if self.result_ids is None:
             self.btn_previous.setEnabled(False)
@@ -2135,8 +2363,12 @@ class FinderDialog(QDialog):
             self.pending_selection.clear()
             self.clear_results("Filter problem: {}".format(e))
             return
-        sort_field = self.sort_field if self.sort_field in self.fields else None
-        key = (layer.id(), expression, self.current_scope(), filter_fids, filter_rect, sort_field, self.sort_order)
+        sort_specs = self.active_sort_specs()
+        sort_field = sort_specs[0][0] if sort_specs else None
+        sort_order = sort_specs[0][1] if sort_specs else self.sort_order
+        extra_sorts = tuple((name, order == Qt.SortOrder.AscendingOrder) for name, order in sort_specs[1:])
+        key = (layer.id(), expression, self.current_scope(), filter_fids, filter_rect,
+               sort_field, sort_order, extra_sorts)
         if key == self.result_key:
             if self.result_ids is not None:
                 self.render_page()
@@ -2181,8 +2413,9 @@ class FinderDialog(QDialog):
             source = QgsVectorLayerFeatureSource(layer)
             task = QgsTask.fromFunction("QuickTable: find matches", collect_feature_ids_task,
                                         source=source, expression=expression, sort_field=sort_field,
-                                        ascending=self.sort_order == Qt.SortOrder.AscendingOrder,
-                                        filter_fids=filter_fids, filter_rect=filter_rect, on_finished=finished)
+                                        ascending=sort_order == Qt.SortOrder.AscendingOrder,
+                                        filter_fids=filter_fids, filter_rect=filter_rect,
+                                        extra_sorts=extra_sorts, on_finished=finished)
             task.setDependentLayers([layer])
             self.query_task = task
             if preserve_table:
@@ -2198,6 +2431,9 @@ class FinderDialog(QDialog):
     def render_page(self):
         layer = self.current_layer()
         if layer is None or self.result_ids is None:
+            return
+        if list(layer.fields().names()) != self.fields:
+            self.soft_refresh()
             return
         render_notice = ""
         limit = min(MAX_RENDER_ROWS, max(100, MAX_RENDER_CELLS // max(1, len(self.fields))))
@@ -2344,8 +2580,12 @@ class FinderDialog(QDialog):
             message = ("No matching records. Adjust a column filter or search to see results."
                        if not self.result_ids else
                        "{} record(s)  |  click a column name to sort or its filter below".format(r))
-            if self.pending_notice and layer.isModified():
-                message = self.pending_notice
+            if self.pending_notice:
+                notice_text, require_modified = (
+                    self.pending_notice if isinstance(self.pending_notice, tuple) else (self.pending_notice, True)
+                )
+                if not require_modified or layer.isModified():
+                    message = notice_text
             self.pending_notice = None
             self.status.setText(render_notice + message)
         except Exception as e:
@@ -2376,8 +2616,11 @@ class FinderDialog(QDialog):
                 self.focus_preview_feature(layer, fid)
 
     def can_select_preview_feature(self, layer, fid):
-        """Restrict preview clicks to features in the table while Scope is Visible on map."""
+        """Restrict preview clicks when selection is locked or Scope is Visible on map."""
         if self.current_layer() != layer:
+            return False
+        if self.lock_selection_cb.isChecked():
+            self.status.setText("Selection is locked. Unlock selection to select a different feature from Features Preview.")
             return False
         if self.current_scope() != "visible":
             return True
@@ -2494,7 +2737,8 @@ class FinderDialog(QDialog):
             if layer.isEditable():
                 if layer.isModified():
                     ans = QMessageBox.question(
-                        self, "QuickTable", "Save your edits to this layer?",
+                        self, "QuickTable",
+                        "Save or discard all unsaved edits on this layer (including edits made elsewhere in QGIS)?",
                         QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
                     if ans == QMessageBox.StandardButton.Cancel:
                         self.uncheck_edit(True)
@@ -2537,14 +2781,18 @@ class FinderDialog(QDialog):
         item = self.table.itemAt(position)
         if item is None or not self.edit_cb.isChecked() or not item.flags() & Qt.ItemFlag.ItemIsEditable:
             return
+        layer = self.current_layer()
+        col = item.column()
+        if (layer is None or col < 0 or col >= len(self.fields)
+                or col >= layer.fields().count() or layer.fields()[col].name() != self.fields[col]):
+            return
         menu = QMenu(self)
         null_action = menu.addAction("Set cell to NULL")
         empty_action = menu.addAction("Set cell to empty text")
-        layer = self.current_layer()
-        empty_action.setEnabled(bool(layer and field_kind(layer.fields()[item.column()]) == "text"))
-        layer_id = layer.id() if layer else None
+        empty_action.setEnabled(field_kind(layer.fields()[col]) == "text")
+        layer_id = layer.id()
         fid = self.row_fid(item.row())
-        field_name = self.fields[item.column()]
+        field_name = self.fields[col]
         action = menu.exec(self.table.viewport().mapToGlobal(position))
         if action in (null_action, empty_action):
             current = self.current_layer()
@@ -2577,10 +2825,19 @@ class FinderDialog(QDialog):
             return
         row, col = item.row(), item.column()
         fid = self.row_fid(row)
-        if fid is None or col >= len(self.fields):
+        if fid is None or col < 0 or col >= len(self.fields):
             return
-        fld = layer.fields()[col]
-        feat = next(layer.getFeatures(_attribute_request([fid], [col])), None)
+        layer_fields = layer.fields()
+        if col >= layer_fields.count() or layer_fields[col].name() != self.fields[col]:
+            self.status.setText("The layer fields changed; the cell was not changed.")
+            self.soft_refresh()
+            return
+        fld = layer_fields[col]
+        iterator = layer.getFeatures(_attribute_request([fid], [col]))
+        try:
+            feat = next(iterator, None)
+        finally:
+            iterator.close()
         old = feat.attributes()[col] if feat is not None and feat.isValid() and col < len(feat.attributes()) else None
         old_text = attribute_text(old)
         ok, err = False, ""
@@ -2639,11 +2896,20 @@ class FinderDialog(QDialog):
             self.status.setText("Not changed: " + err)
 
     def _edit_requires_requery(self, field_name):
-        """Return True when editing field_name may change matching FIDs or sort order."""
+        """Return True when editing field_name may change matching FIDs, sort order, or computed cells."""
         if self.result_ids is None or self.query_task is not None or self.timer.isActive():
             return True
-        if self.edit.text().strip() or self.sort_field == field_name or self.current_scope() == "edited":
+        if (self.edit.text().strip()
+                or any(name == field_name for name, _ in self.active_sort_specs())
+                or self.current_scope() == "edited"):
             return True
+        layer = self.current_layer()
+        if layer is not None:
+            layer_fields = layer.fields()
+            for index in range(layer_fields.count()):
+                if (layer_fields.fieldOrigin(index) == QgsFields.FieldOrigin.OriginExpression
+                        or layer.defaultValueDefinition(index).applyOnUpdate()):
+                    return True
         for filter_row in self.filter_rows:
             if filter_row.field.currentText() != field_name:
                 continue
@@ -2677,7 +2943,13 @@ class FinderDialog(QDialog):
         except ValueError as exc:
             self.status.setText("Could not save: {}".format(exc))
             return
-        if layer.commitChanges(False):  # False = stay in edit mode
+        self.own_edit = True
+        try:
+            committed = layer.commitChanges(False)  # False = stay in edit mode
+        finally:
+            self.own_edit = False
+        if committed:
+            self.pending_notice = ("Saved to the layer.", False)
             self.soft_refresh()
             self.status.setText("Saved to the layer.")
         else:
@@ -2690,19 +2962,27 @@ class FinderDialog(QDialog):
         if not layer.isModified():
             self.status.setText("Nothing to discard")
             return
-        ans = QMessageBox.question(self, "QuickTable",
-                                   "Discard all unsaved edits on this layer?")
+        ans = QMessageBox.question(
+            self, "QuickTable",
+            "Discard all unsaved edits on this layer (including edits made elsewhere in QGIS)?")
         if ans != QMessageBox.StandardButton.Yes:
             return
-        if not layer.rollBack():
+        self.own_edit = True
+        try:
+            rolled_back = layer.rollBack()
+            restarted = layer.startEditing() if rolled_back else False
+        finally:
+            self.own_edit = False
+        if not rolled_back:
             self.status.setText("Could not discard edits; pending changes were retained.")
             return
-        if not layer.startEditing():
+        if not restarted:
             self.sync_edit_state()
             self.status.setText("Edits discarded, but QGIS could not restart editing.")
             return
-        self.status.setText("Unsaved edits discarded.")
+        self.pending_notice = ("Unsaved edits discarded.", False)
         self.soft_refresh()
+        self.status.setText("Unsaved edits discarded.")
 
     # ---------- helpers ----------
     def row_fid(self, row):
@@ -2747,6 +3027,9 @@ class FinderDialog(QDialog):
         self.btn_replace.setEnabled(bool(can_edit and layer and layer.isEditable()))
         self.btn_replace.setToolTip("Find and replace text in writable columns" if can_edit and layer and layer.isEditable()
                                     else "Enable edit mode to find and replace text")
+        self.btn_calculate.setEnabled(bool(can_edit and layer and layer.isEditable() and self.table.rowCount()))
+        self.btn_calculate.setToolTip("Update a writable column using a QGIS expression" if can_edit and layer and layer.isEditable()
+                                      else "Enable edit mode to calculate values")
         provider = layer.dataProvider() if layer else None
         can_add = bool(layer and layer.isEditable() and not layer.readOnly() and provider
                        and provider.capabilities() & QgsVectorDataProvider.Capability.AddAttributes)
@@ -2780,6 +3063,9 @@ class FinderDialog(QDialog):
 
     def find_replace(self):
         table_actions.find_replace(self)
+
+    def calculate_field(self):
+        table_actions.calculate_field(self)
 
     autofill_values = staticmethod(table_actions.autofill_values)
 
@@ -2823,7 +3109,7 @@ class FinderDialog(QDialog):
             return
         selected = set(layer.selectedFeatureIds())
         self.pending_selection = selected
-        if self.current_scope() == "selected":
+        if self.current_scope() == "selected" and not self.freeze_selected_cb.isChecked():
             self.selected_scope_ids = tuple(sorted(selected))
             self.page = 0
             self.selection_filter_timer.start()
@@ -2837,11 +3123,22 @@ class FinderDialog(QDialog):
 
     def on_row_selection(self):
         layer = self.current_layer()
+        if self.lock_selection_cb.isChecked():
+            if layer is not None:
+                blocked = self.table.blockSignals(True)
+                try:
+                    self.select_table_fids(set(layer.selectedFeatureIds()))
+                finally:
+                    self.table.blockSignals(blocked)
+            self.update_selection_status()
+            return
         if layer:
             self.set_map_selection(layer, self.selected_fids())
         self.update_selection_status()
 
     def select_all(self):
+        if self.lock_selection_cb.isChecked():
+            return
         layer = self.current_layer()
         self.table.blockSignals(True)
         try:
@@ -2852,7 +3149,9 @@ class FinderDialog(QDialog):
             self.set_map_selection(layer, self.all_fids())
         self.update_selection_status()
 
-    def unselect_all(self):
+    def unselect_all(self, force=False):
+        if self.lock_selection_cb.isChecked() and not force:
+            return
         self.pending_selection.clear()
         self.table.blockSignals(True)
         try:
@@ -2864,11 +3163,26 @@ class FinderDialog(QDialog):
             self.set_map_selection(layer, [])
         self.update_selection_status()
 
-    def set_multi_selection(self, enabled):
+    def apply_table_selection_mode(self):
+        if self.lock_selection_cb.isChecked():
+            self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            self.table.setToolTip(
+                "Selection is locked. Click or double-click cells without changing selected features."
+            )
+            return
+        enabled = self.multi_cb.isChecked()
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection if enabled
                                     else QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setToolTip("Click rows to add or remove them from the selection." if enabled else
                              "Ctrl-click adds/removes rows; Shift-click selects a range.")
+
+    def set_multi_selection(self, enabled):
+        self.apply_table_selection_mode()
+
+    def set_selection_locked(self, locked):
+        self.apply_table_selection_mode()
+        self.update_selection_status()
+        self.status.setText("Selection locked." if locked else "Selection unlocked.")
 
     def update_zoom_button(self):
         layer = self.current_layer()
@@ -2885,15 +3199,27 @@ class FinderDialog(QDialog):
 
     def update_selection_status(self):
         layer = self.current_layer()
+        locked = self.lock_selection_cb.isChecked()
         self.btn_clear_filters.setEnabled(layer is not None)
         on_page = len(self.selected_rows())
         total = layer.selectedFeatureCount() if layer else 0
-        self.selection_status.setText("{} selected".format(total) if total == on_page else
-                                      "{} selected ({} on page)".format(total, on_page))
-        self.btn_select.setEnabled(self.table.rowCount() > 0)
+        text = "{} selected".format(total) if total == on_page else "{} selected ({} on page)".format(total, on_page)
+        self.selection_status.setText(text + " · locked" if locked else text)
+        self.btn_select.setEnabled(not locked and self.table.rowCount() > 0)
         self.btn_copy.setEnabled(self.table.rowCount() > 0)
         self.btn_csv.setEnabled(self.table.rowCount() > 0)
-        self.btn_unselect.setEnabled(layer is not None)
+        self.btn_unselect.setEnabled(not locked and layer is not None)
+        self.multi_cb.setEnabled(not locked)
+        if locked:
+            self.btn_select.setToolTip("Unlock selection to change selected features")
+            self.btn_unselect.setToolTip("Unlock selection to clear selected features")
+            self.multi_cb.setToolTip("Unlock selection to change selection mode")
+        else:
+            size = self.page_size.currentData()
+            self.btn_select.setToolTip("Select every row on this page on the table and map" if size else
+                                       "Select all matching results on the table and map")
+            self.btn_unselect.setToolTip("Clear the table selection and the selected layer's map selection")
+            self.multi_cb.setToolTip("Click rows to toggle selection without holding Ctrl. Turn off to use Ctrl/Shift selection.")
         self.update_zoom_button()
         self.update_delete_button()
 
@@ -2918,7 +3244,8 @@ class FinderDialog(QDialog):
         layer = self.current_layer()
         columns = [c for c in range(len(self.fields)) if not self.table.isColumnHidden(c)]
         numeric = [i for i, column in enumerate(columns)
-                   if layer and field_kind(layer.fields()[column]) in ("integer", "number")]
+                   if layer and column < layer.fields().count()
+                   and field_kind(layer.fields()[column]) in ("integer", "number")]
         QApplication.clipboard().setText(clipboard_text(data, numeric))
         self.status.setText("Copied {} row(s). Paste into Excel.".format(len(data) - 1))
 
@@ -2930,6 +3257,7 @@ class FinderDialog(QDialog):
         if self.csv_task is not None:
             self.status.setText("A CSV export is already running; cancel it in the QGIS task manager to retry.")
             return
+        layer_id = layer.id()
         scopes = ["Current page", "All filtered results"]
         selected = self.selected_fids()
         if selected:
@@ -2937,13 +3265,26 @@ class FinderDialog(QDialog):
         scope, accepted = QInputDialog.getItem(self, "Export CSV", "Rows to export", scopes, 0, False)
         if not accepted:
             return
+        current = self.current_layer()
+        if current is None or current.id() != layer_id or list(current.fields().names()) != self.fields:
+            self.status.setText("The layer or fields changed. CSV export canceled.")
+            return
+        if scope == "All filtered results" and self.result_ids is None:
+            self.status.setText("Results changed while choosing export scope. Retry Export CSV.")
+            return
         ids = tuple(selected if scope == "Selected rows on this page" else
                     self.result_ids if scope == "All filtered results" else self.all_fids())
         columns = [c for c in range(len(self.fields)) if not self.table.isColumnHidden(c)]
         names = [self.fields[c] for c in columns]
-        source = QgsVectorLayerFeatureSource(layer)
         path, _ = QFileDialog.getSaveFileName(self, "Export CSV", "features.csv", "CSV (*.csv)")
         if not path:
+            return
+        if self.csv_task is not None:
+            self.status.setText("A CSV export is already running; cancel it in the QGIS task manager to retry.")
+            return
+        current = self.current_layer()
+        if current is None or current.id() != layer_id or list(current.fields().names()) != self.fields:
+            self.status.setText("The layer or fields changed. CSV export canceled.")
             return
 
         def finished(exception, result=None):
@@ -2958,9 +3299,10 @@ class FinderDialog(QDialog):
                 self.status.setText("Exported {} row(s) to {}".format(result['rows'], result['path']))
 
         try:
+            source = QgsVectorLayerFeatureSource(current)
             task = QgsTask.fromFunction("QuickTable: export CSV", export_csv_task,
                 source=source, ids=ids, columns=columns, names=names, path=path, on_finished=finished)
-            task.setDependentLayers([layer])
+            task.setDependentLayers([current])
             self.csv_task = task
             self.status.setText("Exporting {} row(s)…".format(len(ids)))
             QgsApplication.taskManager().addTask(task)
@@ -3011,10 +3353,17 @@ class QuickFilter:
         button = toolbar.widgetForAction(self.action) if toolbar is not None and hasattr(toolbar, "widgetForAction") else None
         if isinstance(button, QToolButton):
             button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        if hasattr(self.iface, "currentLayerChanged"):
+            try:
+                self.iface.currentLayerChanged.connect(self.update_scope_menu_state)
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+        self.update_scope_menu_state()
 
-    def update_scope_menu_state(self):
-        visible_action = self.scope_actions.get("visible")
-        if visible_action is None:
+    def update_scope_menu_state(self, *args):
+        actions = [action for action in (self.scope_actions.get("visible"), self.menu_actions.get("visible"))
+                   if action is not None]
+        if not actions:
             return
         layer = self.dlg.current_layer() if self.dlg is not None else None
         if layer is None and hasattr(self.iface, "activeLayer"):
@@ -3026,9 +3375,15 @@ class QuickFilter:
             and hasattr(layer, "isSpatial")
             and not layer.isSpatial()
         )
-        visible_action.setEnabled(not non_spatial_vector)
+        for visible_action in actions:
+            visible_action.setEnabled(not non_spatial_vector)
 
     def unload(self):
+        if hasattr(self.iface, "currentLayerChanged"):
+            try:
+                self.iface.currentLayerChanged.disconnect(self.update_scope_menu_state)
+            except (TypeError, RuntimeError, AttributeError):
+                pass
         for action in self.menu_actions.values():
             self.iface.removePluginMenu("&QuickTable", action)
         self.menu_actions.clear()
@@ -3051,11 +3406,14 @@ class QuickFilter:
         if self.dlg is None:
             self.dlg = FinderDialog(self.iface)
             QgsApplication.instance().aboutToQuit.connect(self.dlg.close)
+            if hasattr(self.dlg, "layer") and hasattr(self.dlg.layer, "currentIndexChanged"):
+                self.dlg.layer.currentIndexChanged.connect(self.update_scope_menu_state)
         # Restoring/raising the existing window must not reload its filter controls.
         if created or self.dlg.current_layer() is None:
             self.dlg.refresh(initial_scope=scope)
         elif scope is not None:
             self.dlg.set_scope(scope, run=True)
+        self.update_scope_menu_state()
         if self.dlg.isMinimized():
             self.dlg.showNormal()
         self.dlg.show()

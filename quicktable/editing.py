@@ -9,6 +9,8 @@ from .filter_utils import checked_float
 
 
 INTEGER_LIMITS = {
+    QMetaType.Type.Short: (-(2**15), 2**15 - 1),
+    QMetaType.Type.UShort: (0, 2**16 - 1),
     QMetaType.Type.Int: (-(2**31), 2**31 - 1),
     QMetaType.Type.UInt: (0, 2**32 - 1),
     QMetaType.Type.LongLong: (-(2**63), 2**63 - 1),
@@ -35,7 +37,7 @@ def convert_attribute(field, text):
         if not low <= number <= high:
             raise ValueError("Number is outside the field's range")
         return number
-    if kind == QMetaType.Type.Double:
+    if kind in (QMetaType.Type.Double, QMetaType.Type.Float):
         return checked_float(value)
     if kind == QMetaType.Type.Bool:
         if value.lower() not in ("true", "false", "1", "0"):

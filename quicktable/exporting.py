@@ -16,8 +16,10 @@ def export_csv_task(task, source, ids, columns, names, path):
     destination = Path(path)
     descriptor, temporary = tempfile.mkstemp(prefix='quicktable-', suffix='.csv', dir=destination.parent)
     count = 0
-    numeric_types = (QMetaType.Type.Int, QMetaType.Type.UInt, QMetaType.Type.LongLong,
-                     QMetaType.Type.ULongLong, QMetaType.Type.Double)
+    numeric_types = (QMetaType.Type.Short, QMetaType.Type.UShort,
+                     QMetaType.Type.Int, QMetaType.Type.UInt,
+                     QMetaType.Type.LongLong, QMetaType.Type.ULongLong,
+                     QMetaType.Type.Float, QMetaType.Type.Double)
     numeric_columns = {column for column in columns if source.fields()[column].type() in numeric_types}
     try:
         with os.fdopen(descriptor, 'w', newline='', encoding='utf-8-sig') as stream:

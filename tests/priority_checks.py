@@ -1070,14 +1070,15 @@ class PriorityChecks:
         self.assertEqual([name for name, _ in menu_added], ['&QuickTable'] * 4)
         self.assertEqual([act.data() for _, act in menu_added], ['all', 'selected', 'visible', 'edited'])
 
-        # Non-spatial target disables "visible" in the dropdown menu without touching Plugins menu actions.
+        # Non-spatial target disables "visible" in both the toolbar dropdown and Plugins menu.
         plugin.update_scope_menu_state()
         self.assertFalse(plugin.scope_actions['visible'].isEnabled())
-        self.assertTrue(plugin.menu_actions['visible'].isEnabled())
+        self.assertFalse(plugin.menu_actions['visible'].isEnabled())
 
         current_active[0] = spatial
         plugin.update_scope_menu_state()
         self.assertTrue(plugin.scope_actions['visible'].isEnabled())
+        self.assertTrue(plugin.menu_actions['visible'].isEnabled())
 
         # Fresh launch into Selected Features runs only one search pre-filtered to the selection.
         run_calls = []
@@ -1370,3 +1371,604 @@ class PriorityChecks:
             wait_value_tasks()
             self.assertEqual(fill_calls, ['section'])
             self.assertNotIn(id(section_row), dialog._stale_value_rows)
+
+    def test_removing_layer_while_hidden_with_preview_open_does_not_crash(self):
+        from qgis.core import QgsApplication, QgsFeature, QgsGeometry, QgsProject, QgsVectorLayer
+
+        layer = QgsVectorLayer('Point?crs=EPSG:3857&field=name:string', 'hidden_preview_remove', 'memory')
+        feat = QgsFeature(layer.fields())
+        feat.setAttributes(['p0'])
+        feat.setGeometry(QgsGeometry.fromWkt('POINT (0 0)'))
+        layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        QgsApplication.processEvents()
+        layer.selectByIds([dialog.row_fid(0)])
+        dialog.btn_nearby.setChecked(True)
+        deadline = time.monotonic() + 10
+        while (dialog.nearby_task is not None or dialog.nearby_update_timer.isActive()) and time.monotonic() < deadline:
+            QgsApplication.processEvents()
+            time.sleep(0.01)
+        self.assertIsNotNone(dialog.nearby_preview_dialog)
+        dialog.close()
+        QgsApplication.processEvents()
+        QgsProject.instance().removeMapLayer(layer.id())
+        QgsApplication.processEvents()
+        self.assertIsNone(dialog.nearby_preview_dialog)
+        dialog.apply_theme()
+        dialog.show()
+        QgsApplication.processEvents()
+        self.assertIsNone(dialog.current_layer())
+
+    def test_reopening_hidden_dialog_after_external_field_deletion_recovers_schema(self):
+        from qgis.core import QgsApplication, QgsFeature, QgsVectorLayer
+
+        layer = QgsVectorLayer('None?field=a:string&field=b:string', 'hidden_schema_shrink', 'memory')
+        feat = QgsFeature(layer.fields())
+        feat.setAttributes(['va', 'vb'])
+        layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        QgsApplication.processEvents()
+        dialog.close()
+        QgsApplication.processEvents()
+        self.assertTrue(layer.dataProvider().deleteAttributes([1]))
+        layer.updateFields()
+        QgsApplication.processEvents()
+        dialog.show()
+        QgsApplication.processEvents()
+        self.wait_for_results(dialog)
+        self.assertEqual(dialog.fields, ['a'])
+        self.assertEqual(dialog.table.columnCount(), 1)
+        self.assertEqual(dialog.table.rowCount(), 1)
+        self.assertEqual(dialog.table.item(0, 0).text(), 'va')
+        self.assertNotIn('Filter problem', dialog.status.text())
+
+    def test_external_schema_shrink_during_debounce_guards_table_operations(self):
+        from qgis.core import QgsApplication, QgsFeature, QgsVectorLayer
+
+        layer = QgsVectorLayer('None?field=a:string&field=b:string', 'debounce_schema_shrink', 'memory')
+        feat = QgsFeature(layer.fields())
+        feat.setAttributes(['va', 'vb'])
+        layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        dialog.btn_statistics.setChecked(True)
+        self.wait_for_statistics(dialog)
+        dialog.edit_cb.setChecked(True)
+        stale_item = dialog.table.item(0, 1)
+        # Shrink schema externally while the debounce timer has not fired yet.
+        self.assertTrue(layer.deleteAttribute(1))
+        layer.updateFields()
+        dialog.timer.stop()
+        dialog.refresh_statistics()
+        dialog.copy_rows()
+        dialog.on_cell_edited(stale_item)
+        self.wait_for_results(dialog)
+        self.assertEqual(dialog.fields, ['a'])
+        self.assertEqual(dialog.table.columnCount(), 1)
+
+    def test_export_csv_cancels_cleanly_when_state_changes_during_dialogs(self):
+        import tempfile
+        from pathlib import Path
+        from qgis.core import QgsProject
+
+        layer = self.make_layer(5)
+        dialog = self.create_dialog(layer)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = str(Path(temporary.name) / 'export.csv')
+
+        def invalidate_during_scope(*args, **kwargs):
+            dialog.invalidate_results()
+            return ('All filtered results', True)
+
+        with patch.object(self.plugin.QInputDialog, 'getItem', side_effect=invalidate_during_scope):
+            dialog.export_csv()
+        self.assertIsNone(dialog.csv_task)
+        self.assertIn('Retry Export CSV', dialog.status.text())
+
+        dialog.run_search()
+        self.wait_for_results(dialog)
+
+        def remove_layer_during_save(*args, **kwargs):
+            QgsProject.instance().removeMapLayer(layer.id())
+            return (path, 'CSV (*.csv)')
+
+        with patch.object(self.plugin.QInputDialog, 'getItem', return_value=('All filtered results', True)), \
+             patch.object(self.plugin.QFileDialog, 'getSaveFileName', side_effect=remove_layer_during_save):
+            dialog.export_csv()
+        self.assertIsNone(dialog.csv_task)
+        self.assertIn('CSV export canceled', dialog.status.text())
+
+    def test_find_replace_handles_task_submission_error_without_crashing(self):
+        layer = self.make_layer(2)
+        dialog = self.create_dialog(layer)
+        dialog.edit_cb.setChecked(True)
+        fr = self.plugin.FindReplaceDialog(dialog, layer, ['name'])
+        self.addCleanup(fr.deleteLater)
+        fr.find.setText('0')
+        with patch.object(self.plugin.QgsApplication, 'taskManager', side_effect=RuntimeError('queue unavailable')):
+            fr.start_preview()
+        self.assertIsNone(fr.task)
+        self.assertTrue(fr.preview_button.isEnabled())
+        self.assertIn('Preview failed', fr.notice.text())
+
+    def test_canvas_layer_extent_handles_crs_exception_and_nonfinite_bounds(self):
+        from qgis.core import QgsCoordinateReferenceSystem, QgsCsException, QgsRectangle, QgsVectorLayer
+
+        layer = QgsVectorLayer('Point?crs=EPSG:3857&field=name:string', 'crs_extent', 'memory')
+        dialog = self.create_dialog(layer)
+        canvas = SimpleNamespace(
+            extent=lambda: QgsRectangle(-180, -90, 180, 90),
+            mapSettings=lambda: SimpleNamespace(destinationCrs=lambda: QgsCoordinateReferenceSystem('EPSG:4326')),
+        )
+        dialog.iface.mapCanvas = lambda: canvas
+        with patch.object(self.plugin.QgsCoordinateTransform, 'transformBoundingBox',
+                          side_effect=QgsCsException('transform failed')):
+            self.assertEqual(dialog.canvas_layer_extent(layer), ())
+        with patch.object(self.plugin.QgsCoordinateTransform, 'transformBoundingBox',
+                          return_value=QgsRectangle(float('-inf'), 0, float('inf'), 1)):
+            self.assertEqual(dialog.canvas_layer_extent(layer), ())
+
+    def test_temporal_filter_normalized_literals_match_in_qgis(self):
+        from qgis.core import QgsExpression, QgsFeature, QgsFeatureRequest, QgsVectorLayer
+        from qgis.PyQt.QtCore import QDate, QDateTime, QTime
+
+        layer = QgsVectorLayer('None?field=d:date&field=t:time&field=dt:datetime', 'temporal_eval', 'memory')
+        feat = QgsFeature(layer.fields())
+        feat.setAttributes([QDate(2026, 11, 6), QTime(9, 15, 0), QDateTime(QDate(2026, 11, 6), QTime(12, 30, 0))])
+        layer.dataProvider().addFeatures([feat])
+        for col, kind, raw in (('"d"', 'date', ' 2026-11-06 '),
+                               ('"d"', 'date', '20261106'),
+                               ('"t"', 'time', ' 09:15:00 '),
+                               ('"dt"', 'datetime', ' 2026-11-06T12:30:00 ')):
+            with self.subTest(kind=kind, raw=raw):
+                expr = self.plugin.field_filter(col, 'Equals', raw, '', kind, QgsExpression.quotedString)
+                matched = list(layer.getFeatures(QgsFeatureRequest().setFilterExpression(expr)))
+                self.assertEqual(len(matched), 1)
+
+    def test_temporal_statistics_and_edit_previews_use_iso_text(self):
+        from qgis.core import QgsFeature, QgsVectorLayer, QgsVectorLayerFeatureSource
+        from qgis.PyQt.QtCore import QDate
+        from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+
+        layer = QgsVectorLayer('None?field=day:date', 'temporal_iso', 'memory')
+        feat = QgsFeature(layer.fields())
+        feat.setAttributes([QDate(2026, 11, 6)])
+        layer.dataProvider().addFeatures([feat])
+        fid = next(layer.getFeatures()).id()
+        stats = self.plugin.collect_column_statistics(
+            SimpleNamespace(isCanceled=lambda: False),
+            QgsVectorLayerFeatureSource(layer), [(0, False)], [fid],
+        )
+        self.assertEqual(stats['summaries'][0][6]['top'], [('2026-11-06', 1)])
+
+        dialog = self.create_dialog(layer)
+        dialog.edit_cb.setChecked(True)
+        bulk = self.plugin.BulkEditDialog(dialog, layer, ['day'], [fid])
+        self.addCleanup(bulk.deleteLater)
+        bulk.input.setText('2026-11-07')
+        bulk.update_preview()
+        self.assertIn('2026-11-06 → 2026-11-07', bulk.preview.toPlainText())
+        self.assertNotIn('QDate(', bulk.preview.toPlainText())
+
+        messages = []
+        def accept_autofill(options):
+            options.mode.setCurrentIndex(options.mode.findData('same'))
+            options.values.setPlainText('2026-11-08')
+            return QDialog.DialogCode.Accepted
+        def capture_question(parent, title, message, *args):
+            messages.append(message)
+            return QMessageBox.StandardButton.Cancel
+        with patch.object(self.plugin.AutofillDialog, 'exec', accept_autofill), \
+             patch.object(self.plugin.QMessageBox, 'question', capture_question):
+            dialog.autofill()
+        self.assertTrue(messages)
+        self.assertIn('2026-11-06 → 2026-11-08', messages[0])
+        self.assertNotIn('QDate(', messages[0])
+
+    def test_cell_edit_refreshes_dependent_virtual_field_cells(self):
+        from qgis.core import QgsApplication, QgsFeature, QgsField, QgsVectorLayer
+        from qgis.PyQt.QtCore import QMetaType
+
+        layer = QgsVectorLayer('None?field=first:string&field=last:string', 'virtual_refresh', 'memory')
+        layer.addExpressionField("concat(\"first\", ' ', \"last\")", QgsField('full', QMetaType.Type.QString))
+        feat = QgsFeature(layer.fields())
+        feat.setAttributes(['Ada', 'Lovelace'])
+        layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        dialog.edit_cb.setChecked(True)
+        dialog.table.item(0, 0).setText('Grace')
+        self.wait_for_edit_refresh(dialog)
+        QgsApplication.processEvents()
+        self.assertEqual(dialog.table.item(0, 2).text(), 'Grace Lovelace')
+
+    def test_preview_label_fields_update_when_layer_schema_changes(self):
+        from qgis.core import QgsApplication, QgsFeature, QgsField, QgsGeometry, QgsVectorLayer
+        from qgis.PyQt.QtCore import QMetaType
+
+        layer = QgsVectorLayer('Point?crs=EPSG:3857&field=name:string', 'preview_schema', 'memory')
+        feat = QgsFeature(layer.fields())
+        feat.setAttributes(['p0'])
+        feat.setGeometry(QgsGeometry.fromWkt('POINT (0 0)'))
+        layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        QgsApplication.processEvents()
+        layer.selectByIds([dialog.row_fid(0)])
+        dialog.btn_nearby.setChecked(True)
+        deadline = time.monotonic() + 10
+        while (dialog.nearby_task is not None or dialog.nearby_update_timer.isActive()) and time.monotonic() < deadline:
+            QgsApplication.processEvents()
+            time.sleep(0.01)
+        panel = dialog.nearby_preview_dialog
+        self.assertEqual([panel.label_field.itemText(i) for i in range(panel.label_field.count())],
+                         ['No label', 'name'])
+        dialog.edit_cb.setChecked(True)
+        self.assertTrue(layer.addAttribute(QgsField('lot_no', QMetaType.Type.QString)))
+        layer.updateFields()
+        dialog.soft_refresh()
+        self.wait_for_results(dialog)
+        deadline = time.monotonic() + 10
+        while (dialog.nearby_task is not None or dialog.nearby_update_timer.isActive()) and time.monotonic() < deadline:
+            QgsApplication.processEvents()
+            time.sleep(0.01)
+        self.assertEqual([panel.label_field.itemText(i) for i in range(panel.label_field.count())],
+                         ['No label', 'name', 'lot_no'])
+        panel.label_field.setCurrentIndex(panel.label_field.findData('lot_no'))
+        self.assertTrue(layer.deleteAttribute(layer.fields().indexFromName('lot_no')))
+        layer.updateFields()
+        dialog.soft_refresh()
+        self.wait_for_results(dialog)
+        deadline = time.monotonic() + 10
+        while (dialog.nearby_task is not None or dialog.nearby_update_timer.isActive()) and time.monotonic() < deadline:
+            QgsApplication.processEvents()
+            time.sleep(0.01)
+        self.assertEqual([panel.label_field.itemText(i) for i in range(panel.label_field.count())],
+                         ['No label', 'name'])
+        self.assertIsNone(panel.label_field.currentData())
+
+    def test_short_ushort_and_float_fields_keep_numeric_semantics(self):
+        from qgis.core import QgsField
+        from qgis.PyQt.QtCore import QMetaType
+
+        self.assertEqual(self.plugin.field_kind(QgsField('s', QMetaType.Type.Short)), 'integer')
+        self.assertEqual(self.plugin.field_kind(QgsField('us', QMetaType.Type.UShort)), 'integer')
+        self.assertEqual(self.plugin.field_kind(QgsField('f', QMetaType.Type.Float)), 'number')
+        convert = self.plugin.FinderDialog.convert
+        short_field = QgsField('s', QMetaType.Type.Short)
+        ushort_field = QgsField('us', QMetaType.Type.UShort)
+        float_field = QgsField('f', QMetaType.Type.Float)
+        self.assertEqual(convert(short_field, '-32768'), -32768)
+        self.assertEqual(convert(short_field, '32767'), 32767)
+        with self.assertRaisesRegex(ValueError, 'range'):
+            convert(short_field, '32768')
+        self.assertEqual(convert(ushort_field, '65535'), 65535)
+        with self.assertRaisesRegex(ValueError, 'range'):
+            convert(ushort_field, '-1')
+        self.assertEqual(convert(float_field, '-12.5'), -12.5)
+        with self.assertRaises(ValueError):
+            convert(float_field, 'abc')
+        with self.assertRaisesRegex(ValueError, 'range'):
+            self.plugin.FinderDialog.autofill_values(short_field, 'sequence', '32767', '1', 2)
+
+    def test_bulk_edit_and_autofill_can_overwrite_nan_values(self):
+        from qgis.core import QgsFeature, QgsVectorLayer
+        from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+
+        layer = QgsVectorLayer('None?field=val:double', 'nan_edit', 'memory')
+        for value in (float('nan'), 1.0):
+            feat = QgsFeature(layer.fields())
+            feat.setAttributes([value])
+            layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.edit_cb.setChecked(True)
+        dialog.select_all()
+        fids = dialog.selected_fids()
+
+        def accept_bulk(editor):
+            editor.input.setText('5.5')
+            editor.update_preview()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(self.plugin.BulkEditDialog, 'exec', accept_bulk):
+            dialog.bulk_edit()
+        self.assertEqual([layer.getFeature(fid)['val'] for fid in fids], [5.5, 5.5])
+
+        # Reset first row to NaN and verify autofill can overwrite it too.
+        self.assertTrue(layer.changeAttributeValue(fids[0], 0, float('nan')))
+        dialog.soft_refresh()
+        self.wait_for_results(dialog)
+        dialog.select_all()
+        fids = dialog.selected_fids()
+
+        def accept_autofill(options):
+            options.mode.setCurrentIndex(options.mode.findData('same'))
+            options.values.setPlainText('9.25')
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(self.plugin.AutofillDialog, 'exec', accept_autofill), \
+             patch.object(self.plugin.QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            dialog.autofill()
+        self.assertEqual([layer.getFeature(fid)['val'] for fid in fids], [9.25, 9.25])
+
+    def test_lock_selection_preserves_selected_features_on_click_edit_and_preview(self):
+        from qgis.core import QgsApplication, QgsProject
+        from qgis.PyQt.QtCore import Qt
+        from qgis.PyQt.QtTest import QTest
+        from qgis.PyQt.QtWidgets import QAbstractItemView
+
+        layer = self.make_layer(4)
+        other = self.make_layer(2)
+        QgsProject.instance().addMapLayer(other)
+        self.addCleanup(QgsProject.instance().removeMapLayer, other.id())
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        QgsApplication.processEvents()
+        fids = dialog.all_fids()
+        layer.selectByIds([fids[0], fids[2]])
+        QgsApplication.processEvents()
+        self.assertEqual(set(dialog.selected_fids()), {fids[0], fids[2]})
+
+        dialog.multi_cb.setChecked(True)
+        dialog.lock_selection_cb.setChecked(True)
+        QgsApplication.processEvents()
+        self.assertEqual(dialog.table.selectionMode(), QAbstractItemView.SelectionMode.NoSelection)
+        self.assertFalse(dialog.btn_select.isEnabled())
+        self.assertFalse(dialog.btn_unselect.isEnabled())
+        self.assertFalse(dialog.multi_cb.isEnabled())
+        self.assertEqual(dialog.selection_status.text(), '2 selected · locked')
+
+        # Clicking another row moves focus without unselecting or changing map selection.
+        rect1 = dialog.table.visualRect(dialog.table.model().index(1, 0))
+        QTest.mouseClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=rect1.center())
+        QgsApplication.processEvents()
+        self.assertEqual(dialog.table.currentRow(), 1)
+        self.assertEqual(set(dialog.selected_fids()), {fids[0], fids[2]})
+        self.assertEqual(set(layer.selectedFeatureIds()), {fids[0], fids[2]})
+
+        # Double-clicking in edit mode starts editing without altering selection.
+        dialog.edit_cb.setChecked(True)
+        QTest.mouseDClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=rect1.center())
+        QgsApplication.processEvents()
+        self.assertEqual(set(dialog.selected_fids()), {fids[0], fids[2]})
+        self.assertEqual(set(layer.selectedFeatureIds()), {fids[0], fids[2]})
+
+        # Select all, Unselect, and Features Preview clicks are blocked while locked.
+        dialog.select_all()
+        dialog.unselect_all()
+        self.assertFalse(dialog.can_select_preview_feature(layer, fids[1]))
+        self.assertEqual(set(layer.selectedFeatureIds()), {fids[0], fids[2]})
+
+        # Unlocking restores Multi-select mode and allows clicking to change selection again.
+        dialog.lock_selection_cb.setChecked(False)
+        self.assertEqual(dialog.table.selectionMode(), QAbstractItemView.SelectionMode.MultiSelection)
+        self.assertTrue(dialog.btn_select.isEnabled())
+        self.assertTrue(dialog.btn_unselect.isEnabled())
+        self.assertTrue(dialog.multi_cb.isEnabled())
+        self.assertEqual(dialog.selection_status.text(), '2 selected')
+
+        # Switching layers resets Lock selection to unlocked.
+        dialog.lock_selection_cb.setChecked(True)
+        dialog.rebuild_layer_list(other.id())
+        self.wait_for_results(dialog)
+        self.assertFalse(dialog.lock_selection_cb.isChecked())
+        self.assertEqual(dialog.table.selectionMode(), QAbstractItemView.SelectionMode.MultiSelection)
+
+    def test_save_and_discard_preserve_status_and_warn_whole_layer_scope(self):
+        from qgis.PyQt.QtWidgets import QMessageBox
+
+        layer = self.make_layer(2)
+        dialog = self.create_dialog(layer)
+        dialog.edit_cb.setChecked(True)
+        dialog.table.item(0, 0).setText('saved_value')
+        dialog.save_edits()
+        self.wait_for_results(dialog)
+        self.assertEqual(dialog.status.text(), 'Saved to the layer.')
+        self.assertFalse(dialog.timer.isActive())
+
+        prompts = []
+        def capture_yes(parent, title, text, *args):
+            prompts.append(text)
+            return QMessageBox.StandardButton.Yes
+
+        dialog.table.item(0, 0).setText('discard_value')
+        with patch.object(QMessageBox, 'question', side_effect=capture_yes):
+            dialog.discard_edits()
+        self.wait_for_results(dialog)
+        self.assertEqual(dialog.status.text(), 'Unsaved edits discarded.')
+        self.assertFalse(dialog.timer.isActive())
+        self.assertTrue(prompts and 'elsewhere in QGIS' in prompts[0])
+
+        prompts.clear()
+        dialog.table.item(0, 0).setText('toggle_cancel')
+        def capture_cancel(parent, title, text, *args):
+            prompts.append(text)
+            return QMessageBox.StandardButton.Cancel
+        with patch.object(QMessageBox, 'question', side_effect=capture_cancel):
+            dialog.edit_cb.setChecked(False)
+        self.assertTrue(prompts and 'elsewhere in QGIS' in prompts[0])
+
+    def test_dialog_keyboard_shortcuts_focus_copy_undo_redo_and_save(self):
+        from qgis.core import QgsApplication
+        from qgis.PyQt.QtWidgets import QApplication
+
+        layer = self.make_layer(2)
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        QgsApplication.processEvents()
+
+        # Ctrl+F focuses and selects search text.
+        dialog.edit.setText('abc')
+        dialog.focus_search()
+        self.assertEqual(dialog.edit.selectedText(), 'abc')
+
+        # Ctrl+C on table copies rows for Excel.
+        dialog.edit.clear()
+        dialog.run_search()
+        self.wait_for_results(dialog)
+        dialog.table.selectRow(0)
+        dialog._shortcut_copy_rows()
+        self.assertIn('0', QApplication.clipboard().text())
+
+        # Ctrl+Z / Ctrl+Y undo/redo layer edits when focus is not in a text input.
+        dialog.edit_cb.setChecked(True)
+        fid = dialog.row_fid(0)
+        dialog.table.item(0, 0).setText('edited_shortcut')
+        self.assertEqual(layer.getFeature(fid)[0], 'edited_shortcut')
+        dialog.table.setFocus()
+        QgsApplication.processEvents()
+        dialog._shortcut_undo_redo(False)
+        self.assertEqual(layer.getFeature(fid)[0], '0')
+        dialog._shortcut_undo_redo(True)
+        self.assertEqual(layer.getFeature(fid)[0], 'edited_shortcut')
+
+        # Ctrl+S saves pending edits when enabled.
+        dialog._shortcut_save_edits()
+        self.wait_for_results(dialog)
+        self.assertFalse(layer.isModified())
+        self.assertEqual(dialog.status.text(), 'Saved to the layer.')
+
+    def test_freeze_selected_scope_keeps_snapshot_while_clicking_rows(self):
+        from qgis.core import QgsApplication
+
+        layer = self.make_layer(5)
+        dialog = self.create_dialog(layer)
+        dialog.show()
+        QgsApplication.processEvents()
+        ids = dialog.all_fids()
+        layer.selectByIds(ids[:3])
+        dialog.set_scope('selected', run=True)
+        self.wait_for_results(dialog)
+        self.assertTrue(dialog.freeze_selected_cb.isVisible())
+        self.assertEqual(set(dialog.result_ids), set(ids[:3]))
+
+        # Freezing keeps all 3 rows even when selecting a single row on the layer/table.
+        dialog.freeze_selected_cb.setChecked(True)
+        layer.selectByIds([ids[1]])
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            QgsApplication.processEvents()
+            time.sleep(0.01)
+        self.assertFalse(dialog.selection_filter_timer.isActive())
+        self.assertEqual(set(dialog.result_ids), set(ids[:3]))
+        self.assertEqual(dialog.table.rowCount(), 3)
+
+        # Unfreezing resumes live QGIS selection tracking.
+        dialog.freeze_selected_cb.setChecked(False)
+        self.wait_for_results(dialog)
+        self.assertEqual(list(dialog.result_ids), [ids[1]])
+
+        # Leaving Selected features scope hides and resets Freeze list.
+        dialog.freeze_selected_cb.setChecked(True)
+        dialog.set_scope('all', run=True)
+        self.wait_for_results(dialog)
+        self.assertFalse(dialog.freeze_selected_cb.isVisible())
+        self.assertFalse(dialog.freeze_selected_cb.isChecked())
+        self.assertIsNone(dialog.frozen_selected_ids)
+
+    def test_multi_column_sort_orders_by_primary_then_secondary_and_persists_in_preset(self):
+        from qgis.core import QgsFeature, QgsVectorLayer
+
+        layer = QgsVectorLayer('None?field=group:string&field=score:integer', 'multi_sort', 'memory')
+        for group, score in (('B', 10), ('A', 30), ('A', 10), ('B', 20), ('A', 20)):
+            feat = QgsFeature(layer.fields())
+            feat.setAttributes([group, score])
+            layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.sort_header_column(0, extend=False)  # group ASC
+        self.wait_for_results(dialog)
+        dialog.sort_header_column(1, extend=True)   # + score ASC
+        self.wait_for_results(dialog)
+        rows = [(dialog.table.item(r, 0).text(), int(dialog.table.item(r, 1).text()))
+                for r in range(dialog.table.rowCount())]
+        self.assertEqual(rows, [('A', 10), ('A', 20), ('A', 30), ('B', 10), ('B', 20)])
+
+        # Shift-click score again flips only the secondary sort to DESC.
+        dialog.sort_header_column(1, extend=True)
+        self.wait_for_results(dialog)
+        rows = [(dialog.table.item(r, 0).text(), int(dialog.table.item(r, 1).text()))
+                for r in range(dialog.table.rowCount())]
+        self.assertEqual(rows, [('A', 30), ('A', 20), ('A', 10), ('B', 20), ('B', 10)])
+
+        # Saved filter preset preserves multi-column sort_specs.
+        with patch.object(self.plugin.QInputDialog, 'getText', return_value=('MultiSort', True)):
+            dialog.save_current_filter()
+        dialog.sort_header_column(0, extend=False)
+        self.wait_for_results(dialog)
+        dialog.load_saved_filter('MultiSort')
+        self.wait_for_results(dialog)
+        rows = [(dialog.table.item(r, 0).text(), int(dialog.table.item(r, 1).text()))
+                for r in range(dialog.table.rowCount())]
+        self.assertEqual(rows, [('A', 30), ('A', 20), ('A', 10), ('B', 20), ('B', 10)])
+
+    def test_calculate_field_previews_applies_single_undo_and_rolls_back_constraints(self):
+        from qgis.core import QgsFeature, QgsFieldConstraints, QgsGeometry, QgsVectorLayer
+        from qgis.PyQt.QtGui import QTextCursor
+        from qgis.PyQt.QtWidgets import QDialog
+
+        layer = QgsVectorLayer('Polygon?crs=EPSG:3857&field=name:string&field=area:double', 'calc', 'memory')
+        for idx, (name, size) in enumerate((('alpha', 2), ('beta', 3))):
+            feat = QgsFeature(layer.fields())
+            feat.setAttributes([name, 0.0])
+            feat.setGeometry(QgsGeometry.fromWkt(
+                'POLYGON ((0 0, {0} 0, {0} {0}, 0 {0}, 0 0))'.format(size)
+            ))
+            layer.dataProvider().addFeatures([feat])
+        dialog = self.create_dialog(layer)
+        dialog.edit_cb.setChecked(True)
+        ids = dialog.all_fids()
+
+        # Preview & apply text expression as a single undo command.
+        def accept_upper(editor):
+            editor.field.setCurrentText('name')
+            editor.insert_field.setCurrentText('name')
+            editor.expression.setPlainText('upper(')
+            editor.expression.moveCursor(QTextCursor.MoveOperation.End)
+            editor.insert_selected_field()
+            editor.expression.insertPlainText(')')
+            self.assertEqual(editor.expression.toPlainText(), 'upper("name")')
+            editor.update_preview()
+            self.assertTrue(editor.apply_button.isEnabled(), editor.hint.text())
+            self.assertIn('alpha → ALPHA', editor.preview.toPlainText())
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(self.plugin.CalculateDialog, 'exec', accept_upper):
+            dialog.calculate_field()
+        self.wait_for_results(dialog)
+        self.assertEqual([layer.getFeature(fid)['name'] for fid in ids], ['ALPHA', 'BETA'])
+        self.assertEqual(layer.undoStack().count(), 1)
+        layer.undoStack().undo()
+        self.assertEqual([layer.getFeature(fid)['name'] for fid in ids], ['alpha', 'beta'])
+
+        # Geometry expression ($area) works cleanly too.
+        def accept_area(editor):
+            editor.field.setCurrentText('area')
+            editor.expression.setPlainText('$area')
+            editor.update_preview()
+            self.assertTrue(editor.apply_button.isEnabled())
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(self.plugin.CalculateDialog, 'exec', accept_area):
+            dialog.calculate_field()
+        self.wait_for_results(dialog)
+        self.assertEqual([layer.getFeature(fid)['area'] for fid in ids], [4.0, 9.0])
+
+        # Hard constraint violation rolls back the entire calculation command.
+        layer.setFieldConstraint(0, QgsFieldConstraints.Constraint.ConstraintUnique,
+                                 QgsFieldConstraints.ConstraintStrength.ConstraintStrengthHard)
+        before_undo_count = layer.undoStack().count()
+
+        def accept_duplicate(editor):
+            editor.field.setCurrentText('name')
+            editor.expression.setPlainText("'same'")
+            editor.update_preview()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(self.plugin.CalculateDialog, 'exec', accept_duplicate):
+            dialog.calculate_field()
+        self.assertEqual([layer.getFeature(fid)['name'] for fid in ids], ['alpha', 'beta'])
+        self.assertEqual(layer.undoStack().count(), before_undo_count)
+        self.assertIn('Calculation failed', dialog.status.text())

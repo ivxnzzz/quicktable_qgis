@@ -8,9 +8,10 @@ from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout,
                                  QCheckBox, QListWidget, QListWidgetItem, QDialogButtonBox,
                                  QFontComboBox, QSpinBox, QStyledItemDelegate, QStyle,
                                  QPlainTextEdit, QFormLayout, QGroupBox)
-from qgis.core import QgsFeatureRequest, QgsApplication, QgsTask, QgsVectorLayerFeatureSource, NULL
+from qgis.core import QgsExpression, QgsFeatureRequest, QgsApplication, QgsTask, QgsVectorLayerFeatureSource, NULL
 
-from .editing import convert_attribute
+from .editing import attribute_text, convert_attribute
+from .table_actions import evaluate_expression_values
 from .tasks import replace_suggestions, replace_columns_snapshot
 from .themes import THEMES, _fill, build_css, dark_palette, style_combo_popup
 
@@ -293,7 +294,11 @@ class BulkEditDialog(QDialog):
         self.fids = fids
         request = QgsFeatureRequest().setFilterFids(fids)
         request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
-        self.features = {feature.id(): feature for feature in layer.getFeatures(request)}
+        iterator = layer.getFeatures(request)
+        try:
+            self.features = {feature.id(): feature for feature in iterator}
+        finally:
+            iterator.close()
         self.value = None
         self.original_values = {}
         layout = QVBoxLayout(self)
@@ -340,7 +345,7 @@ class BulkEditDialog(QDialog):
             self.original_values = {fid: self.features[fid][index] for fid in self.fids}
 
             def display(item_value):
-                return "NULL" if item_value is None or item_value == NULL else str(item_value)
+                return "NULL" if item_value is None or item_value == NULL else attribute_text(item_value)
 
             lines = ["{}: {} → {}".format(fid, display(self.original_values[fid]), display(value))
                      for fid in self.fids[:10]]
@@ -448,7 +453,7 @@ class FindReplaceDialog(QDialog):
 
     def update_suggestions(self):
         parent = self.parent()
-        if parent.closing or parent.current_layer() != self.layer:
+        if parent.closing or parent.current_layer() != self.layer or not self.layer.isValid():
             return
         names = ([self.field.currentData()] if self.field.currentData() else
                  [self.field.itemData(i) for i in range(1, self.field.count())])
@@ -475,13 +480,16 @@ class FindReplaceDialog(QDialog):
             if result and self.find.hasFocus() and self.isVisible():
                 self.completer.complete()
 
-        task = QgsTask.fromFunction("QuickTable: find suggestions", replace_suggestions,
-                                    source=QgsVectorLayerFeatureSource(self.layer), ids=ids,
-                                    columns=columns, needle=needle, case_sensitive=self.case.isChecked(),
-                                    on_finished=finished)
-        task.setDependentLayers([self.layer])
-        self.suggestion_task = task
-        QgsApplication.taskManager().addTask(task)
+        try:
+            task = QgsTask.fromFunction("QuickTable: find suggestions", replace_suggestions,
+                                        source=QgsVectorLayerFeatureSource(self.layer), ids=ids,
+                                        columns=columns, needle=needle, case_sensitive=self.case.isChecked(),
+                                        on_finished=finished)
+            task.setDependentLayers([self.layer])
+            self.suggestion_task = task
+            QgsApplication.taskManager().addTask(task)
+        except Exception:
+            self.suggestion_task = None
 
     def invalidate_preview(self, *args):
         self.preview_timer.stop()
@@ -507,7 +515,7 @@ class FindReplaceDialog(QDialog):
         if not self.find.text():
             self.notice.setText("Enter text to find.")
             return
-        if parent.current_layer() != self.layer or not self.layer.isEditable():
+        if parent.current_layer() != self.layer or not self.layer.isValid() or not self.layer.isEditable():
             self.notice.setText("The layer or edit mode changed.")
             return
         names = ([self.field.currentData()] if self.field.currentData() else
@@ -516,6 +524,7 @@ class FindReplaceDialog(QDialog):
         if any(index < 0 for index in columns):
             self.notice.setText("A column is no longer available.")
             return
+        column_names = {index: name for index, name in zip(columns, names)}
         scope = self.scope.currentData()
         if scope == "filtered" and parent.result_ids is None:
             self.notice.setText("Wait for filtered results.")
@@ -545,7 +554,7 @@ class FindReplaceDialog(QDialog):
             lines = []
             for fid, values in changes.items():
                 for column, value in values.items():
-                    lines.append("{} · {}: {} → {}".format(fid, self.layer.fields()[column].name(),
+                    lines.append("{} · {}: {} → {}".format(fid, column_names.get(column, str(column)),
                                  str(originals[fid][column])[:100], str(value)[:100]))
                     if len(lines) >= 20:
                         break
@@ -557,13 +566,18 @@ class FindReplaceDialog(QDialog):
             self.preview_result = (originals, changes, names, scope, version, selected)
             self.apply_button.setEnabled(True)
 
-        task = QgsTask.fromFunction("QuickTable: preview replacements", replace_columns_snapshot,
-                 source=QgsVectorLayerFeatureSource(self.layer), ids=ids, columns=columns,
-                 needle=self.find.text(), replacement=self.replacement.text(), case_sensitive=self.case.isChecked(),
-                 on_finished=finished)
-        task.setDependentLayers([self.layer])
-        self.task = task
-        QgsApplication.taskManager().addTask(task)
+        try:
+            task = QgsTask.fromFunction("QuickTable: preview replacements", replace_columns_snapshot,
+                     source=QgsVectorLayerFeatureSource(self.layer), ids=ids, columns=columns,
+                     needle=self.find.text(), replacement=self.replacement.text(), case_sensitive=self.case.isChecked(),
+                     on_finished=finished)
+            task.setDependentLayers([self.layer])
+            self.task = task
+            QgsApplication.taskManager().addTask(task)
+        except Exception as exc:
+            self.task = None
+            self.preview_button.setEnabled(True)
+            self.notice.setText("Preview failed: {}".format(exc))
 
     def apply_preview(self):
         if self.preview_result is None:
@@ -649,3 +663,112 @@ class AutofillDialog(QDialog):
                            "repeat": "Enter one value per line. Values repeat in order."}[mode])
         self.values.setPlaceholderText({"null": "", "same": "e.g. Residential", "sequence": "e.g. 1",
                                         "repeat": "e.g. Residential\nCommercial"}[mode])
+
+
+class CalculateDialog(QDialog):
+    """Evaluate a QGIS expression for a writable column with automatic preview."""
+
+    def __init__(self, parent, layer, field_names, scope_fids):
+        super().__init__(parent)
+        self.setWindowTitle("Calculate field")
+        self.setStyleSheet(parent.styleSheet())
+        self.resize(540, 440)
+        self.layer = layer
+        self.scope_fids = scope_fids
+        self.preview_originals = {}
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.field = QComboBox()
+        self.field.addItems(field_names)
+        self.scope = QComboBox()
+        if scope_fids.get("selected"):
+            self.scope.addItem("Selected rows on this page ({})".format(len(scope_fids["selected"])), "selected")
+        self.scope.addItem("Current page ({})".format(len(scope_fids.get("page") or ())), "page")
+        if scope_fids.get("filtered"):
+            self.scope.addItem("All filtered results ({})".format(len(scope_fids["filtered"])), "filtered")
+        insert_row = QHBoxLayout()
+        self.insert_field = QComboBox()
+        self.insert_field.addItems(layer.fields().names())
+        self.insert_button = QPushButton("Insert field")
+        self.insert_button.setAutoDefault(False)
+        self.insert_button.clicked.connect(self.insert_selected_field)
+        insert_row.addWidget(self.insert_field, 1)
+        insert_row.addWidget(self.insert_button)
+        self.expression = QPlainTextEdit()
+        self.expression.setFixedHeight(72)
+        self.expression.setPlaceholderText('e.g. upper("name") or "value" * 2')
+        dark_palette(self.expression, parent.theme)
+        form.addRow("Target column", self.field)
+        form.addRow("Scope", self.scope)
+        form.addRow("Fields", insert_row)
+        form.addRow("Expression", self.expression)
+        layout.addLayout(form)
+        layout.addWidget(QLabel("Preview (first 10 rows)"))
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        dark_palette(self.preview, parent.theme)
+        layout.addWidget(self.preview, 1)
+        self.hint = QLabel("Enter a QGIS expression to preview changes.")
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.apply_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.apply_button.setText("Apply")
+        self.apply_button.setEnabled(False)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.preview_timer = QTimer(self)
+        self.preview_timer.setSingleShot(True)
+        self.preview_timer.setInterval(200)
+        self.preview_timer.timeout.connect(self.update_preview)
+        self.field.currentIndexChanged.connect(self.schedule_preview)
+        self.scope.currentIndexChanged.connect(self.schedule_preview)
+        self.expression.textChanged.connect(self.schedule_preview)
+
+    def insert_selected_field(self):
+        name = self.insert_field.currentText()
+        if name:
+            self.expression.insertPlainText(QgsExpression.quotedColumnRef(name))
+            self.expression.setFocus()
+
+    def schedule_preview(self, *args):
+        self.apply_button.setEnabled(False)
+        self.preview_timer.start()
+
+    def update_preview(self):
+        self.preview_timer.stop()
+        self.preview_originals = {}
+        text = self.expression.toPlainText().strip()
+        if not text:
+            self.preview.clear()
+            self.hint.setText("Enter a QGIS expression to preview changes.")
+            self.apply_button.setEnabled(False)
+            return
+        index = self.layer.fields().indexFromName(self.field.currentText())
+        fids = list((self.scope_fids.get(self.scope.currentData()) or ())[:10])
+        total = len(self.scope_fids.get(self.scope.currentData()) or ())
+        if index < 0 or not fids:
+            self.preview.clear()
+            self.hint.setText("No target rows or field available.")
+            self.apply_button.setEnabled(False)
+            return
+        try:
+            features, values = evaluate_expression_values(self.layer, index, text, fids)
+        except (ValueError, OverflowError) as exc:
+            self.preview.clear()
+            self.hint.setText("Expression error: {}".format(exc))
+            self.apply_button.setEnabled(False)
+            return
+        self.preview_originals = {fid: features[fid][index] for fid in fids}
+
+        def display(item_value):
+            return "NULL" if item_value is None or item_value == NULL else attribute_text(item_value)
+
+        lines = ["{}: {} → {}".format(fid, display(self.preview_originals[fid]), display(values[fid]))
+                 for fid in fids]
+        if total > len(fids):
+            lines.append("… and {} more".format(total - len(fids)))
+        self.preview.setPlainText("\n".join(lines))
+        self.hint.setText("Changes are undoable and remain unsaved until Save edits.")
+        self.apply_button.setEnabled(True)

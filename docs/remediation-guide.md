@@ -74,7 +74,7 @@ implemented. External verification is listed explicitly below.
 
 3. The builder checks metadata, runtime file membership, ZIP integrity, size,
    and equality with source files.
-4. The current metadata produces `dist/quicktable_latest-2.6.zip`. The
+4. The current metadata produces `dist/quicktable_latest-3.00.zip`. The
    changelog and README have been updated together.
 5. Install the ZIP into a disposable QGIS profile and repeat the manual
    checks. Record the QGIS version, OS, provider, and results.
@@ -118,7 +118,7 @@ implemented. External verification is listed explicitly below.
    smoke test covers classFactory, GUI initialization, query, rendering and
    unload from the ZIP in an isolated offscreen profile.
 6. Review, tag and publish the exact verified artifact through the established
-   release process. No upload or change to the experimental flag was made.
+   release process. `metadata.txt` marks the plugin as stable (`experimental=False`).
 
 ## Execution record (2026-11-09)
 

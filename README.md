@@ -2,7 +2,7 @@
 
 Search, filter and edit vector-layer attributes in QGIS—even tables without geometry.
 
-**Version 2.6** · QGIS 3.44+ (3.x) · By Iven Paul Rolloque
+**Version 3.00** · QGIS 3.44+ (3.x) · By Iven Paul Rolloque
 
 ![QuickTable interface with attribute filters, column statistics, and Features Preview](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/quicktable-interface.png)
 
@@ -12,11 +12,11 @@ _Sample data: Philippine PSGC boundaries from [altcoder/philippines-psgc-shapefi
 
 - **Find records:** Search all attributes, combine column conditions, and select multiple values within a filter.
 - **Save views:** Save and restore searches, column filters, sorting, and visible columns for a layer.
-- **Organize tables:** Sort, hide, resize and wrap columns; customize numeric display and browse by page.
+- **Organize tables:** Sort by one or multiple columns (Shift-click headers), hide, resize and wrap columns; customize numeric display and browse by page.
 - **Preview features:** See selected and nearby features on an interactive map, inspect touching features, and label features using a layer field.
-- **Work with selections:** Keep table and QGIS selections in sync and jump to a feature's table row from the preview.
+- **Work with selections:** Keep table and QGIS selections in sync, lock the current selection while clicking or editing cells, freeze the **Selected features** list to inspect rows one by one, and jump to a feature's table row from the preview.
 - **Explore and clean data:** Preview case-sensitive or case-insensitive find-and-replace edits across writable text fields.
-- **Edit attributes:** Update cells, bulk edit, autofill values or number sequences, manage fields and delete features with undo/redo.
+- **Edit attributes:** Update cells, bulk edit, autofill values or number sequences, calculate fields with QGIS expressions, manage fields and delete features with undo/redo.
 - **Inspect and export:** View statistics across filtered results, copy rows and export CSV in the background.
 - **Make it yours:** Choose light/dark themes, fonts, text size and window pinning.
 
@@ -28,7 +28,7 @@ _Sample data: Philippine PSGC boundaries from [altcoder/philippines-psgc-shapefi
 2. In **All**, search for **QuickTable**.
 3. Select it and click **Install Plugin**. If already installed, use **Upgrade Plugin** when available.
 
-Prefer a ZIP? Build the package below, choose **Install from ZIP** and select `quicktable_latest-2.6.zip`.
+Prefer a ZIP? Build the package below, choose **Install from ZIP** and select `quicktable_latest-3.00.zip`.
 
 Restart QGIS after updating.
 
@@ -37,9 +37,9 @@ Requires QGIS **3.44 or later in the 3.x series**. No extra Python packages are 
 ## 🚀 Quick start
 
 1. Open **QuickTable** from the Plugins menu or toolbar (or use the toolbar dropdown arrow / **Plugins → QuickTable** items: *Open All Features*, *Open Selected Features*, *Open Visible on Map*, *Open Edited and New*), then choose a vector layer.
-2. Type in **Search all attributes**, or click beneath a column name to filter. Click the name to sort.
-3. Select rows to select features in QGIS and click **Zoom to selected** whenever you want to zoom the map to them. Use the **Scope** selector to narrow the view to **All features**, **Selected features**, **Visible on map**, or **Edited and new**.
-4. Enable **Edit mode** to change writable cells, or use **Bulk edit** and **Autofill**. Choose **Save edits** to commit.
+2. Type in **Search all attributes** (`Ctrl+F`), or click beneath a column name to filter. Click a column name to sort, or `Shift`-click additional headers for multi-column sorting.
+3. Select rows to select features in QGIS and click **Zoom to selected** whenever you want to zoom the map to them. Turn on **Lock selection** to click or edit cells without clearing your current selection, or use the **Scope** selector (**All features**, **Selected features** with optional **Freeze list**, **Visible on map**, or **Edited and new**).
+4. Enable **Edit mode** to change writable cells, or use **Bulk edit**, **Autofill**, **Find and replace**, and **Calculate**. Use `Ctrl+Z`/`Ctrl+Y` for undo/redo, `Ctrl+C` to copy rows, and `Ctrl+S` or **Save edits** to commit.
 5. Turn on **Statistics**, copy rows from the current page, or use **Export CSV** to export selected rows, the current page or all filtered results.
 
 ### Filters and saved views
@@ -90,7 +90,7 @@ the live database test. Local runs keep it available: configure
 `QUICKTABLE_TEST_POSTGIS_URI` and set `QUICKTABLE_REQUIRE_POSTGIS=1` to require
 PostGIS verification against a disposable database.
 
-The build creates `dist/quicktable_latest-2.6.zip`. See the [remediation guide](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/remediation-guide.md) and [performance notes](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/performance.md) for validation details and limits.
+The build creates `dist/quicktable_latest-3.00.zip`. See the [remediation guide](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/remediation-guide.md) and [performance notes](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/performance.md) for validation details and limits.
 
 Automated checks have been run on **Windows with QGIS 3.44.12**. Linux and macOS remain unverified.
 

@@ -18,8 +18,23 @@ data. When the provider returns feature IDs already in ascending order, ID
 collection skips the extra Python sort copy (`array('q')` keeps minor
 over-allocation headroom, ~8.18 MB vs ~8.00 MB exact-fit). First-page time
 includes asynchronous result collection and rendering; it is not an independent
-measurement of render time. The script also checks pre-canceled work, which
-does not measure cancellation latency during an active provider request.
+measurement of render time.
+
+### Additional scenarios (10,000 rows, Windows, QGIS 3.44.12)
+
+Measured on 2026-12-05 (v3.00) using `tools/benchmark_plugin.py --sizes 10000 --scenarios wide spatial`
+with 500-row pages on in-memory layers (wide: 40 columns without geometry; spatial:
+100×100 EPSG:3857 polygon grid with 2 columns).
+
+| Scenario | Rows × Cols | Collect IDs | Sort | Multi-sort (2 cols) | Statistics | Active cancel (250 rows) | First page | Next page |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wide (memory) | 10,000 × 40 | 0.017 s | 0.041 s | 0.101 s | 0.417 s | <0.001 s | 0.198 s | 0.275 s |
+| Spatial polygons (memory) | 10,000 × 2 | 0.017 s | 0.039 s | 0.096 s | 0.048 s | <0.001 s | 0.045 s | 0.025 s |
+
+In the spatial polygon scenario, `Visible on map` extent filtering took **0.003 s**
+and prepared touching lookup (`collect_nearby`) took **0.002 s**. These runs cover
+local memory layers only; remote database/WFS providers and very large geometries
+still require separate measurement.
 
 ## Implemented controls
 
@@ -62,5 +77,5 @@ macOS runtime behavior remains unverified.
 
 QGIS's official image tags are documented in the
 [QGIS Docker README](https://github.com/qgis/QGIS/blob/master/.docker/README.md).
-The verification workflow uses a pinned QGIS 3.44 image and a
-disposable PostGIS service.
+The verification workflow uses a pinned QGIS 3.44 image (`qgis/qgis:3.44.15-trixie`)
+and runs `tests/run_qgis_tests.py --skip-postgis` without a live PostGIS service.

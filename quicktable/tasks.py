@@ -24,12 +24,17 @@ def field_kind(field):
     """Map a QgsField to QuickTable's normalized filter/editor kind."""
     if field is None:
         return "text"
-    return {QMetaType.Type.Int: "integer", QMetaType.Type.UInt: "integer", QMetaType.Type.LongLong: "integer",
-            QMetaType.Type.ULongLong: "integer", QMetaType.Type.Double: "number", QMetaType.Type.Bool: "boolean",
-            QMetaType.Type.QDate: "date", QMetaType.Type.QDateTime: "datetime", QMetaType.Type.QTime: "time"}.get(field.type(), "text")
+    return {QMetaType.Type.Short: "integer", QMetaType.Type.UShort: "integer",
+            QMetaType.Type.Int: "integer", QMetaType.Type.UInt: "integer",
+            QMetaType.Type.LongLong: "integer", QMetaType.Type.ULongLong: "integer",
+            QMetaType.Type.Float: "number", QMetaType.Type.Double: "number",
+            QMetaType.Type.Bool: "boolean",
+            QMetaType.Type.QDate: "date", QMetaType.Type.QDateTime: "datetime",
+            QMetaType.Type.QTime: "time"}.get(field.type(), "text")
 
 
-def collect_feature_ids(task, source, expression, sort_field=None, ascending=True, filter_fids=None, filter_rect=None):
+def collect_feature_ids(task, source, expression, sort_field=None, ascending=True, filter_fids=None, filter_rect=None,
+                        extra_sorts=()):
     """Find all matches off the UI thread, without retaining attributes/geometry."""
     if task.isCanceled():
         return None
@@ -37,12 +42,23 @@ def collect_feature_ids(task, source, expression, sort_field=None, ascending=Tru
         return ()
     if filter_rect is not None and not isinstance(filter_rect, QgsRectangle) and len(filter_rect) == 0:
         return ()
+    sort_clauses = []
+    seen_sorts = set()
+    if sort_field:
+        sort_clauses.append((sort_field, bool(ascending)))
+        seen_sorts.add(sort_field)
+    for field_name, is_asc in extra_sorts or ():
+        if field_name and field_name not in seen_sorts:
+            sort_clauses.append((field_name, bool(is_asc)))
+            seen_sorts.add(field_name)
     request = QgsFeatureRequest()
     request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
-    if not sort_field:
+    if not sort_clauses:
         request.setNoAttributes()
     else:
-        request.setSubsetOfAttributes([source.fields().indexFromName(sort_field)])
+        fields = source.fields()
+        indices = [fields.indexFromName(name) for name, _ in sort_clauses]
+        request.setSubsetOfAttributes([index for index in indices if index >= 0])
     if filter_rect is not None:
         rect = filter_rect if isinstance(filter_rect, QgsRectangle) else QgsRectangle(*filter_rect)
         if rect.isNull() or rect.isEmpty():
@@ -55,8 +71,9 @@ def collect_feature_ids(task, source, expression, sort_field=None, ascending=Tru
             allowed_fids = set(filter_fids)
     elif filter_fids is not None:
         request.setFilterFids(list(dict.fromkeys(filter_fids)))
-    if sort_field:
-        request.addOrderBy(QgsExpression.quotedColumnRef(sort_field), ascending)
+    if sort_clauses:
+        for field_name, is_asc in sort_clauses:
+            request.addOrderBy(QgsExpression.quotedColumnRef(field_name), is_asc)
         request.addOrderBy('$id', True)
     features = source.getFeatures(request)
     ids = array('q')
@@ -77,17 +94,17 @@ def collect_feature_ids(task, source, expression, sort_field=None, ascending=Tru
         features.close()
     if task.isCanceled():
         return None
-    if not sort_field and not already_sorted:
+    if not sort_clauses and not already_sorted:
         ids = array('q', sorted(ids))
     # Compact storage keeps large result sets from retaining one Python int per ID.
     return ids if len(ids) > 50000 else tuple(ids)
 
 
 def collect_feature_ids_task(task, source, expression, sort_field=None, ascending=True,
-                             filter_fids=None, filter_rect=None):
+                             filter_fids=None, filter_rect=None, extra_sorts=()):
     """QgsTask wrapper around collect_feature_ids preserving empty-result tuples."""
     ids = collect_feature_ids(task, source, expression, sort_field, ascending,
-                              filter_fids=filter_fids, filter_rect=filter_rect)
+                              filter_fids=filter_fids, filter_rect=filter_rect, extra_sorts=extra_sorts)
     # QgsTask.fromFunction omits falsy return values from its completion callback.
     return (ids,) if ids is not None else None
 
@@ -465,7 +482,7 @@ def collect_column_statistics(task, source, columns, ids, max_distinct=MAX_STAT_
                 if not state.numeric:
                     categories = state.categories
                     if categories is not None:
-                        label = value if isinstance(value, str) else str(value)
+                        label = value if isinstance(value, str) else attribute_text(value)
                         if label in categories:
                             categories[label] += 1
                         elif len(categories) < max_distinct:

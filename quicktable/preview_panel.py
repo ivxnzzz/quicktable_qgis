@@ -127,6 +127,7 @@ class EmptyPreviewPanel(QFrame):
     def __init__(self, parent, layer):
         super().__init__(parent)
         self.layer = layer
+        self.layer_id = layer.id()
         self.setObjectName('featurePreview')
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 10)
@@ -314,8 +315,29 @@ class NearbyPreviewPanel(QFrame):
             text += " Map preview is limited; the table is unchanged."
         self.message.setText(text)
 
+    def sync_label_fields(self):
+        """Keep the Labels dropdown synchronized with the layer's current fields."""
+        expected = [None] + [field.name() for field in self.layer.fields()]
+        current = [self.label_field.itemData(i) for i in range(self.label_field.count())]
+        if current == expected:
+            return
+        saved_field = self.owner.preview_label_fields.get(self.layer_id)
+        blocked = self.label_field.blockSignals(True)
+        try:
+            self.label_field.clear()
+            self.label_field.addItem('No label', None)
+            for name in expected[1:]:
+                self.label_field.addItem(name, name)
+            saved_index = self.label_field.findData(saved_field) if saved_field else 0
+            self.label_field.setCurrentIndex(max(0, saved_index))
+        finally:
+            self.label_field.blockSignals(blocked)
+        if saved_field is not None and self.label_field.currentData() is None:
+            self.owner.preview_label_fields[self.layer_id] = None
+
     def update_snapshot(self, snapshot, nearby_count, extent=None, recenter=True, nearby_limited=False):
         """Refresh preview geometries, map tool, extent, message, and labels in place."""
+        self.sync_label_fields()
         self.snapshot = snapshot
         self._decoded_snapshot = _decode_snapshot_geometries(snapshot)
         self._label_placements = dict(snapshot.get("label_placements") or {})
@@ -393,10 +415,14 @@ class NearbyPreviewPanel(QFrame):
             request = QgsFeatureRequest().setFilterFids(list(geometries))
             request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
             request.setSubsetOfAttributes([index])
-            for feature in self.layer.getFeatures(request):
-                value = attribute_text(feature.attribute(index))
-                if value:
-                    labels_map[feature.id()] = value
+            iterator = self.layer.getFeatures(request)
+            try:
+                for feature in iterator:
+                    value = attribute_text(feature.attribute(index))
+                    if value:
+                        labels_map[feature.id()] = value
+            finally:
+                iterator.close()
             self.snapshot['label_field'] = field
             self.snapshot['labels'] = labels_map
         for fid, value in labels_map.items():

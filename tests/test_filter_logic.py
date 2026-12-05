@@ -79,6 +79,16 @@ class FieldFilterTests(unittest.TestCase):
         self.assertEqual(comparison_value("2026-11-06", "date", quote), "to_date('2026-11-06')")
         self.assertEqual(comparison_value("09:30:00", "time", quote), "to_time('09:30:00')")
 
+    def test_temporal_inputs_normalize_whitespace_and_compact_iso(self):
+        self.assertEqual(comparison_value(" 2026-11-06 ", "date", quote), "to_date('2026-11-06')")
+        self.assertEqual(comparison_value("20261106", "date", quote), "to_date('2026-11-06')")
+        self.assertEqual(comparison_value(" 09:30:00 ", "time", quote), "to_time('09:30:00')")
+        self.assertEqual(comparison_value("093000", "time", quote), "to_time('09:30:00')")
+        self.assertEqual(comparison_value(" 2026-11-06T12:30:00 ", "datetime", quote),
+                         "to_datetime('2026-11-06T12:30:00')")
+        with self.assertRaises(ValueError):
+            comparison_value("09:30:00Z", "time", quote)
+
     def test_multiple_integer_values_match_any_value(self):
         expression = field_filter('"barangay"', "Equals", "", "", "integer", quote, ["1", "2", "3"])
         self.assertEqual(expression, '"barangay" IN (1, 2, 3)')

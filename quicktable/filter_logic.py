@@ -28,14 +28,15 @@ def comparison_value(text, kind, quote):
         if value not in ("true", "false", "1", "0"):
             raise ValueError("Enter true or false")
         return "TRUE" if value in ("true", "1") else "FALSE"
-    literal = quote(text)
     if kind in ("date", "datetime", "time"):
         try:
-            {"date": date, "datetime": datetime, "time": time}[kind].fromisoformat(text.strip())
+            parsed = {"date": date, "datetime": datetime, "time": time}[kind].fromisoformat(text.strip())
         except ValueError:
             raise ValueError("Enter a valid ISO {}".format(kind))
-        return "to_{}({})".format(kind, literal)
-    return literal
+        if kind == "time" and parsed.tzinfo is not None:
+            raise ValueError("Enter a valid ISO time")
+        return "to_{}({})".format(kind, quote(parsed.isoformat()))
+    return quote(text)
 
 
 def field_filter(column, operator, text, upper, kind, quote, values=()):
