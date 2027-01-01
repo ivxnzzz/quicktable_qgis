@@ -143,4 +143,6 @@ quicktable_qgis/
 
 Report bugs or request features through [GitHub Issues](https://github.com/ivxnzzz/quicktable_qgis/issues). Include your QGIS version, OS and steps to reproduce.
 
+If QuickTable saves you time, you can [buy me a coffee ☕](https://buymeacoffee.com/ivxnzzz).
+
 © 2026 Iven Paul Rolloque · [GNU GPL v2 or later](LICENSE) · Distributed without warranty.
