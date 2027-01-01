@@ -187,7 +187,9 @@ quicktable_qgis/
 
 Report bugs or request features through [GitHub Issues](https://github.com/ivxnzzz/quicktable_qgis/issues). Include your QGIS version, operating system and the steps to reproduce the problem.
 
-If QuickTable saves you time, you can [buy me a coffee ☕](https://buymeacoffee.com/ivxnzzz).
+If QuickTable saves you time, you can buy me a coffee:
+
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/ivxnzzz)
 
 Images are design previews with made-up sample data, so small details may differ from your window.
 
