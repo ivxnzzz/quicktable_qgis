@@ -74,7 +74,7 @@ implemented. External verification is listed explicitly below.
 
 3. The builder checks metadata, runtime file membership, ZIP integrity, size,
    and equality with source files.
-4. The current metadata produces `dist/quicktable_latest-3.00.zip`. The
+4. The current metadata produces `dist/quicktable_latest-3.10.zip`. The
    changelog and README have been updated together.
 5. Install the ZIP into a disposable QGIS profile and repeat the manual
    checks. Record the QGIS version, OS, provider, and results.

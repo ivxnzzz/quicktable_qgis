@@ -2,7 +2,7 @@
 
 **A faster attribute table for QGIS.** Search, filter, edit and export vector-layer attributes in one window, even for tables without geometry.
 
-**Version 3.00** · QGIS 3.44+ (3.x) · [Install](#-install) · [Quick start](#-quick-start) · [Report a bug](https://github.com/ivxnzzz/quicktable_qgis/issues) · [Buy me a coffee ☕](https://buymeacoffee.com/ivxnzzz)
+**Version 3.10** · QGIS 3.44+ (3.x) · [Install](#-install) · [Quick start](#-quick-start) · [Report a bug](https://github.com/ivxnzzz/quicktable_qgis/issues) · [Buy me a coffee ☕](https://buymeacoffee.com/ivxnzzz)
 
 ![QuickTable main window with column statistics, edit mode and Features Preview turned on](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/quicktable-interface.png)
 
@@ -26,7 +26,7 @@
 
 QuickTable needs QGIS **3.44 or later in the 3.x series**. QGIS 4 is not supported. No extra Python packages are needed.
 
-To install from a ZIP instead, [build the package](#%EF%B8%8F-development), then choose **Install from ZIP** and select `quicktable_latest-3.00.zip`.
+To install from a ZIP instead, [build the package](#%EF%B8%8F-development), then choose **Install from ZIP** and select `quicktable_latest-3.10.zip`.
 
 ## 🚀 Quick start
 
@@ -128,7 +128,7 @@ python tools/package_plugin.py
 python tools/smoke_package.py
 ```
 
-The build creates `dist/quicktable_latest-3.00.zip`. Automated checks have been run on **Windows with QGIS 3.44.12**. Linux and macOS are unverified.
+The build creates `dist/quicktable_latest-3.10.zip`. Automated checks have been run on **Windows with QGIS 3.44.12**. Linux and macOS are unverified.
 
 GitHub Actions runs `python3 tests/run_qgis_tests.py --skip-postgis`. To include the PostGIS test locally, set `QUICKTABLE_TEST_POSTGIS_URI` to a disposable database and `QUICKTABLE_REQUIRE_POSTGIS=1`.
 
