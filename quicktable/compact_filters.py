@@ -4,12 +4,34 @@ import math
 from decimal import Decimal, InvalidOperation
 
 from .numeric_statistics import format_stat
+from .widgets import draw_chevron
 
-from qgis.PyQt.QtCore import Qt, QRect, QSize, QDate, QPoint, QEvent, pyqtSignal
-from qgis.PyQt.QtGui import QColor, QPainter, QPainterPath, QPen, QTextDocument, QTextOption, QPalette
+from qgis.PyQt.QtCore import Qt, QRect, QRectF, QSize, QDate, QPoint, QEvent, pyqtSignal
+from qgis.PyQt.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QTextDocument, QTextOption, QPalette
 from qgis.PyQt.QtWidgets import QHeaderView, QStyledItemDelegate, QStyleOptionViewItem, QComboBox, QDateEdit, QLineEdit, QWidget, QToolTip
 
 NULL_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+EDITED_ROLE = NULL_ROLE + 1
+TYPE_TAGS = {"integer": "123", "number": "123", "boolean": "T/F", "date": "date", "datetime": "date", "time": "time"}
+
+
+def type_tag(kind):
+    """Return the short data-type tag shown beside a column name."""
+    return TYPE_TAGS.get(kind, "abc")
+
+
+def small_font(font):
+    """Return the quieter size used for type tags and statistics."""
+    result = QFont(font)
+    result.setPointSizeF(max(7.5, font.pointSizeF() - 1) if font.pointSizeF() > 0 else 8)
+    result.setBold(False)
+    return result
+
+
+def name_font(font):
+    result = QFont(font)
+    result.setWeight(QFont.Weight.DemiBold)
+    return result
 
 
 class StatisticsStrip(QWidget):
@@ -21,10 +43,9 @@ class StatisticsStrip(QWidget):
         self.state = "loading"
         self.message = "Calculating…"
         self.background = "#ffffff"
-        self.card_background = "#ffffff"
-        self.border = "#dedcd1"
+        self.grid = "#e6e3d8"
         self.foreground = "#4a4943"
-        self.title_color = "#1f1e1d"
+        self.missing = "#a85507"
         self.accent = "#2e7d5b"
         self.setMouseTracking(True)
         table.horizontalScrollBar().valueChanged.connect(self.geometry_changed)
@@ -36,8 +57,11 @@ class StatisticsStrip(QWidget):
     def geometry_changed(self, *args):
         self.update()
 
+    def line_height(self):
+        return QFontMetrics(small_font(self.font())).height() + 4
+
     def update_height(self):
-        self.setFixedHeight(max(135, 7 * (self.fontMetrics().height() + 2) + 16))
+        self.setFixedHeight(max(96, 4 * self.line_height() + 22))
         self.update()
 
     def eventFilter(self, watched, event):
@@ -91,90 +115,75 @@ class StatisticsStrip(QWidget):
         painter.drawText(rect, align | Qt.AlignmentFlag.AlignVCenter,
                          painter.fontMetrics().elidedText(str(text), Qt.TextElideMode.ElideRight, max(0, rect.width())))
 
-    @staticmethod
-    def fit_text(painter, width, choices):
-        metrics = painter.fontMetrics()
-        return next((text for text in choices if metrics.horizontalAdvance(text) <= width), choices[-1])
-
-    def draw_card(self, painter, index, rect):
-        painter.setPen(QPen(QColor(self.border), 1))
-        painter.setBrush(QColor(self.card_background))
-        painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), 3, 3)
-        inner = rect.adjusted(8, 6, -8, -6)
-        line_height = self.fontMetrics().height() + 2
-        name = self.table.horizontalHeaderItem(index)
+    def draw_column(self, painter, index, rect):
+        """Draw one column's summary inside the same edges as its table column."""
+        inner = rect.adjusted(10, 10, -10, -8)
+        line = self.line_height()
+        rows = [QRect(inner.left(), inner.top() + i * line, inner.width(), line) for i in range(4)]
         summary = self.summaries.get(index)
-        numeric = bool(summary and summary[5])
-        font = painter.font()
-        font.setBold(True)
-        painter.setFont(font)
-        self.draw_line(painter, QRect(inner.left(), inner.top(), inner.width(), line_height),
-                       ("123  " if numeric else "abc  ") + (name.text() if name else "Column"), self.title_color)
-        font.setBold(False)
-        painter.setFont(font)
         if self.state != "ready" or summary is None:
-            self.draw_line(painter, QRect(inner.left(), inner.top() + line_height * 2, inner.width(), line_height),
-                           self.message or "Calculating…")
+            self.draw_line(painter, rows[0], self.message or "Calculating…")
             return
-        count, nulls, total, minimum, maximum, numeric = summary[:6]
+        count, nulls, _total, minimum, maximum, numeric = summary[:6]
         info = summary[6] if len(summary) > 6 else {}
         all_count = count + nulls
         distinct = info.get("distinct", 0)
-        distinct_text = ">={:,}".format(distinct) if info.get("capped") else "{:,}".format(distinct)
-        missing = self.fit_text(painter, inner.width(), [
-            "Missing {} ({})".format(nulls, self.percent(nulls, all_count)),
-            "Missing {}".format(nulls), "∅ {}".format(nulls)])
-        unique = self.fit_text(painter, inner.width(), [
-            "Distinct {}{}".format(distinct_text, "" if info.get("capped") else
-                                   " ({})".format(self.percent(distinct, all_count))),
-            "Distinct {}".format(distinct_text), "Unique {}".format(distinct_text), "# {}".format(distinct_text)])
-        self.draw_line(painter, QRect(inner.left(), inner.top() + line_height, inner.width(), line_height), missing)
-        self.draw_line(painter, QRect(inner.left(), inner.top() + 2 * line_height, inner.width(), line_height), unique)
-        y = inner.top() + 3 * line_height + 4
+        if info.get("capped"):
+            heading = "≥{:,} distinct".format(distinct)
+        elif not numeric and all_count > 1 and distinct == all_count:
+            heading = "All unique"
+        else:
+            heading = "{:,} distinct".format(distinct)
+        missing = "{:,} missing".format(nulls) if nulls else ""
+        used = 0
+        if missing:
+            used = min(inner.width(), painter.fontMetrics().horizontalAdvance(missing))
+            self.draw_line(painter, rows[0], missing, self.missing, Qt.AlignmentFlag.AlignRight)
+        # In a narrow column the missing count matters more than the distinct count.
+        if inner.width() - used > painter.fontMetrics().horizontalAdvance("0…") + 6:
+            self.draw_line(painter, rows[0].adjusted(0, 0, -used - 6 if used else 0, 0), heading)
         if numeric and info.get("histogram"):
             bins = info["histogram"]
-            max_count = max(bins) or 1
-            chart_width = max(0, inner.width())
-            chart_height = max(12, min(line_height * 2, inner.bottom() - y - line_height))
+            tallest = max(bins) or 1
+            top, bottom = rows[1].top() + 1, rows[3].top() - 2
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(self.accent))
             for i, amount in enumerate(bins):
-                left = inner.left() + i * chart_width // len(bins)
-                right = inner.left() + (i + 1) * chart_width // len(bins)
-                height = round(chart_height * amount / max_count)
+                left = inner.left() + i * inner.width() // len(bins)
+                right = inner.left() + (i + 1) * inner.width() // len(bins)
+                height = max(1, round((bottom - top) * amount / tallest)) if amount else 0
                 if height:
-                    painter.drawRect(left, y + chart_height - height, max(1, right - left - 1), height)
-            self.draw_line(painter, QRect(inner.left(), y + chart_height + 2, inner.width(), line_height),
-                           "Min {}  Max {}".format(format_stat(minimum, 8), format_stat(maximum, 8)))
-        elif not numeric and info.get("top"):
-            for i, (value, frequency) in enumerate(info["top"]):
+                    painter.drawRect(left, bottom - height, max(1, right - left - 2), height)
+            low, high = format_stat(minimum, 8), format_stat(maximum, 8)
+            high_width = min(inner.width(), painter.fontMetrics().horizontalAdvance(high))
+            self.draw_line(painter, rows[3], high, align=Qt.AlignmentFlag.AlignRight)
+            if painter.fontMetrics().horizontalAdvance(low) + high_width + 6 <= inner.width():
+                self.draw_line(painter, rows[3], low)
+        elif info.get("range"):
+            self.draw_line(painter, rows[1], "From " + info["range"][0])
+            self.draw_line(painter, rows[2], "To " + info["range"][1])
+        elif distinct < all_count:
+            for row, (value, frequency) in zip(rows[1:], info.get("top", [])):
                 percent = self.percent(frequency, all_count)
-                percentage_width = min(inner.width(), painter.fontMetrics().horizontalAdvance(percent))
-                value_width = max(0, inner.width() - percentage_width - 4)
-                self.draw_line(painter, QRect(inner.left(), y + i * line_height, value_width, line_height),
-                               value or "(empty string)")
-                self.draw_line(painter, QRect(inner.right() - percentage_width + 1, y + i * line_height,
-                                             percentage_width, line_height), percent, align=Qt.AlignmentFlag.AlignRight)
-            other = count - sum(frequency for value, frequency in info["top"])
-            if other:
-                self.draw_line(painter, QRect(inner.left(), y + len(info["top"]) * line_height, inner.width(), line_height),
-                               "Other classes {}".format(self.percent(other, all_count)))
-        elif count and not info.get("capped"):
-            self.draw_line(painter, QRect(inner.left(), y + line_height // 2, inner.width(), line_height),
-                           "{} distinct values".format(distinct_text), self.accent)
+                width = min(row.width(), painter.fontMetrics().horizontalAdvance(percent))
+                self.draw_line(painter, row, percent, align=Qt.AlignmentFlag.AlignRight)
+                self.draw_line(painter, row.adjusted(0, 0, -width - 6, 0), value or "(empty string)")
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(self.background))
-        painter.setFont(self.table.font())
-        painter.setPen(QColor(self.foreground))
+        painter.setFont(small_font(self.font()))
         header = self.table.horizontalHeader()
         offset = self.viewport_offset()
+        bottom = self.height() - 1
+        grid = QPen(QColor(self.grid), 1)
+        painter.setPen(grid)
+        painter.drawLine(offset - 1, 0, offset - 1, bottom)
+        painter.drawLine(offset, bottom, self.width(), bottom)
         painter.setClipRect(QRect(offset, 0, self.table.viewport().width(), self.height()))
-        line_height = self.fontMetrics().height() + 2
         if self.table.columnCount() == 0 and self.message:
-            painter.drawText(QRect(offset + 6, 4, max(0, self.table.viewport().width() - 12), line_height),
-                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.message)
+            self.draw_line(painter, QRect(offset + 10, 10, max(0, self.table.viewport().width() - 20),
+                                          self.line_height()), self.message)
         for index in range(self.table.columnCount()):
             if self.table.isColumnHidden(index):
                 continue
@@ -182,7 +191,9 @@ class StatisticsStrip(QWidget):
             width = header.sectionSize(index)
             if x + width < offset or x > offset + self.table.viewport().width():
                 continue
-            self.draw_card(painter, index, QRect(x + 3, 2, max(0, width - 6), self.height() - 4))
+            painter.setPen(grid)
+            painter.drawLine(x + width - 1, 0, x + width - 1, bottom)
+            self.draw_column(painter, index, QRect(x, 0, width, self.height()))
         painter.end()
 
     def event(self, event):
@@ -204,6 +215,7 @@ class ColumnTextDelegate(QStyledItemDelegate):
         self.field_kind = "text"
         self.value_map = []
         self.number_format = "original"
+        self.edit_color = "#2e7d5b"
         self._size_document = QTextDocument()
         self._size_document.setDocumentMargin(0)
 
@@ -287,8 +299,20 @@ class ColumnTextDelegate(QStyledItemDelegate):
         if previous_text == text and previous_null != (value is None):
             model.dataChanged.emit(index, index, [int(Qt.ItemDataRole.EditRole)])
 
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if index.data(EDITED_ROLE):
+            painter.save()
+            painter.setPen(QPen(QColor(self.edit_color), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap,
+                                Qt.PenJoinStyle.MiterJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(option.rect.adjusted(1, 1, -1, -1))
+            painter.restore()
+
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
+        if self.field_kind in ("integer", "number") and not self.value_map:
+            option.displayAlignment = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         if index.data(NULL_ROLE):
             option.text = "NULL"
             option.font.setItalic(True)
@@ -315,7 +339,7 @@ class ColumnTextDelegate(QStyledItemDelegate):
         text_option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         document.setDefaultTextOption(text_option)
         document.setPlainText(styled.text)
-        document.setTextWidth(max(1, option.rect.width() - 18))
+        document.setTextWidth(max(1, option.rect.width() - 20))
         return QSize(size.width(), max(size.height(), math.ceil(document.size().height()) + 8))
 
 
@@ -327,52 +351,102 @@ class FilterHeader(QHeaderView):
         super().__init__(orientation, parent)
         self.filtered_columns = set()
         self.filter_labels = {}
-        self.icon_color = "#73726c"
+        self.column_kinds = []
+        self.background = "#f5f4ee"
+        self.text_color = "#1f1e1d"
+        self.tag_color = "#73726c"
+        self.grid = "#e6e3d8"
+        self.border = "#dedcd1"
         self.active_color = "#2e7d5b"
         self.active_background = "#e7f3ec"
+        self.active_text = "#1e4935"
         self.filter_background = "#ffffff"
-        self.filter_border = "#dedcd1"
         self.pressed_part = None
         self.setToolTip("Click a column name to sort. Click the filter below it for filtering and column options. Drag a border to resize.")
 
     def sizeHint(self):
         size = super().sizeHint()
-        return QSize(size.width(), max(size.height(), self.fontMetrics().height() + 12) * 2)
+        return QSize(size.width(), max(32, self.fontMetrics().height() + 15) * 2)
+
+    def kind(self, index):
+        return self.column_kinds[index] if index < len(self.column_kinds) else "text"
+
+    def width_for_name(self, name, kind="text"):
+        """Return the width that shows a column's type, whole name and sort arrow."""
+        tag = QFontMetrics(small_font(self.font())).horizontalAdvance(type_tag(kind))
+        return QFontMetrics(name_font(self.font())).horizontalAdvance(name) + tag + 48
+
+    def draw_name(self, painter, rect, index):
+        area = rect.adjusted(10, 4, -10, 0)
+        if self.isSortIndicatorShown() and self.sortIndicatorSection() == index:
+            painter.setPen(QPen(QColor(self.active_color), 1.5))
+            x, middle = area.right() - 4, area.center().y() + 1
+            up = self.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+            tip, tail = (middle - 5, middle + 5) if up else (middle + 5, middle - 5)
+            turn = 4 if up else -4
+            painter.drawLine(x, tip, x, tail)
+            painter.drawLine(x, tip, x - 4, tip + turn)
+            painter.drawLine(x, tip, x + 4, tip + turn)
+            area.setRight(area.right() - 16)
+        name = str(self.model().headerData(index, self.orientation(), Qt.ItemDataRole.DisplayRole) or "")
+        tag_font, title_font = small_font(self.font()), name_font(self.font())
+        tag = type_tag(self.kind(index))
+        tag_width = QFontMetrics(tag_font).horizontalAdvance(tag) + 6
+        title_metrics = QFontMetrics(title_font)
+        # When space is short, the column name takes priority over its type tag.
+        if title_metrics.horizontalAdvance(name) + tag_width <= area.width():
+            painter.setFont(tag_font)
+            painter.setPen(QColor(self.tag_color))
+            painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tag)
+            area.setLeft(area.left() + tag_width)
+        painter.setFont(title_font)
+        painter.setPen(QColor(self.text_color))
+        numeric = self.kind(index) in ("integer", "number")
+        painter.drawText(area, (Qt.AlignmentFlag.AlignRight if numeric else Qt.AlignmentFlag.AlignLeft)
+                         | Qt.AlignmentFlag.AlignVCenter,
+                         title_metrics.elidedText(name, Qt.TextElideMode.ElideRight, max(0, area.width())))
+
+    def draw_filter(self, painter, rect, index):
+        area = rect.adjusted(6, 0, -6, -8)
+        active = index in self.filtered_columns
+        color = QColor(self.active_text if active else self.tag_color)
+        painter.setPen(QPen(QColor(self.active_color if active else self.border), 1))
+        painter.setBrush(QColor(self.active_background if active else self.filter_background))
+        painter.drawRoundedRect(QRectF(area).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+        painter.setFont(self.font())
+        painter.setPen(color)
+        text_area = area.adjusted(8, 0, -22, 0)
+        painter.drawText(text_area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         self.fontMetrics().elidedText(self.filter_labels.get(index, "Filter"),
+                                                       Qt.TextElideMode.ElideRight, max(0, text_area.width())))
+        painter.setPen(QPen(color, 1.3))
+        draw_chevron(painter, area.right() - 16, area.center().y() - 1)
 
     def paintSection(self, painter, rect, logical_index):
-        top_height = rect.height() // 2
-        top = QRect(rect.left(), rect.top(), rect.width(), top_height)
+        half = rect.height() // 2
         painter.save()
         try:
-            super().paintSection(painter, top, logical_index)
-        finally:
-            painter.restore()
-        area = QRect(rect.left() + 4, rect.top() + top_height + 3,
-                     max(0, rect.width() - 8), max(0, rect.height() - top_height - 6))
-        active = logical_index in self.filtered_columns
-        painter.save()
-        try:
+            painter.fillRect(rect, QColor(self.background))
+            painter.setPen(QPen(QColor(self.grid), 1))
+            painter.drawLine(rect.right(), rect.top(), rect.right(), rect.bottom())
+            painter.setPen(QPen(QColor(self.border), 1))
+            painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.fillRect(QRect(rect.left(), rect.top() + top_height, rect.width(), rect.height() - top_height),
-                             QColor(self.filter_background))
-            painter.setPen(QPen(QColor(self.active_color if active else self.filter_border), 1))
-            painter.setBrush(QColor(self.active_background if active else self.filter_background))
-            painter.drawRoundedRect(area.adjusted(0, 0, -1, -1), 4, 4)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QColor(self.active_color if active else self.icon_color))
-            text_area = area.adjusted(8, 0, -22, 0)
-            label = self.filter_labels.get(logical_index, "Filter…")
-            painter.drawText(text_area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                             self.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, max(0, text_area.width())))
-            painter.setPen(QPen(QColor(self.active_color if active else self.icon_color), 1.4))
-            x, y = area.right() - 15, area.center().y() - 3
-            path = QPainterPath()
-            path.moveTo(x, y)
-            path.lineTo(x + 4, y + 4)
-            path.lineTo(x + 8, y)
-            painter.drawPath(path)
+            self.draw_name(painter, QRect(rect.left(), rect.top(), rect.width(), half), logical_index)
+            self.draw_filter(painter, QRect(rect.left(), rect.top() + half, rect.width(), rect.height() - half),
+                             logical_index)
         finally:
             painter.restore()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        end = self.length() - self.offset()
+        if end < self.viewport().width():
+            painter = QPainter(self.viewport())
+            painter.fillRect(QRect(end, 0, self.viewport().width() - end, self.height()), QColor(self.background))
+            painter.setPen(QPen(QColor(self.border), 1))
+            painter.drawLine(end, self.height() - 1, self.viewport().width(), self.height() - 1)
+            painter.end()
 
     def part_at(self, position):
         column = self.logicalIndexAt(position)

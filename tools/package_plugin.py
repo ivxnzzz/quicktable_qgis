@@ -28,6 +28,7 @@ FILES = (
     "quicktable/table_actions.py",
     "quicktable/tasks.py",
     "quicktable/themes.py",
+    "quicktable/widgets.py",
     "metadata.txt",
     "README.md",
     "LICENSE",

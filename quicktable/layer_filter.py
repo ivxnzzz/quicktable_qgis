@@ -9,8 +9,8 @@ from .editing import (convert_attribute, attribute_text, validate_change,
                       validate_pending_changes, validation_request)
 from .exporting import export_csv_task
 from .filter_logic import FILTER_OPERATORS, field_filter
-from .filter_widgets import CheckableValueCombo, ValuePopup
-from .compact_filters import FilterHeader, ColumnTextDelegate, StatisticsStrip, NULL_ROLE
+from .filter_widgets import CheckableValueCombo, ClickableCheckList, ValuePopup
+from .compact_filters import FilterHeader, ColumnTextDelegate, StatisticsStrip, EDITED_ROLE, NULL_ROLE, type_tag
 from .pagination import PAGE_SIZES, normalize_page_size, page_window
 from .themes import (
     ICONS_DIR,
@@ -51,6 +51,22 @@ from .dialogs import (
     FontPreviewDelegate,
     SettingsDialog,
 )
+from .widgets import (
+    ElidedLabel,
+    EmptyState,
+    IconButton,
+    MenuButton,
+    RoundedBody,
+    dialog_body,
+    dialog_footer,
+    finish_buttons,
+    icon_size,
+    restyle,
+    separator,
+    soft_label,
+    style_support_button,
+    support_button,
+)
 from .preview_panel import (
     EmptyPreviewPanel,
     NearbyPreviewPanel,
@@ -59,7 +75,7 @@ from .preview_panel import (
     preview_label_angle,
 )
 
-from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout,
+from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout,
                                  QComboBox, QLineEdit, QPlainTextEdit, QAbstractSpinBox,
                                  QTableWidget, QTableWidgetItem, QLabel, QPushButton, QToolButton,
                                  QAbstractItemView, QAbstractButton, QFileDialog, QApplication,
@@ -206,8 +222,8 @@ class FinderDialog(QDialog):
         saved = str(QSettings().value("LayerFilter/theme", QSettings().value("ParcelFinder/theme", "light")))
         self.theme = saved if saved in THEMES else "light"
         families = set(QFontDatabase().families())
-        default_family = next((name for name in ("JetBrains Mono", "Cascadia Mono", "SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono")
-                               if name in families), QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
+        default_family = next((name for name in ("Segoe UI", "Helvetica Neue", "Noto Sans", "Ubuntu", "DejaVu Sans")
+                               if name in families), QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family())
         saved_family = str(QSettings().value("LayerFilter/fontFamily", default_family))
         self.font_family = saved_family if saved_family in families else default_family
         try:
@@ -258,239 +274,19 @@ class FinderDialog(QDialog):
         self.closing = False
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self._build_search_row())
+        self.selection_tools = self._build_selection_row()
+        lay.addWidget(self.selection_tools)
+        self.edit_tools = self._build_edit_bar()
+        lay.addWidget(self.edit_tools)
+        lay.addLayout(self._build_table_area(), 1)
+        lay.addLayout(self._build_bottom_row())
+        finish_buttons(self)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)  # Enter in the search box must not press a toolbar button.
 
-        self.btn_settings = QPushButton("Settings")
-        self.btn_settings.setObjectName("theme")
-        self.btn_settings.setToolTip("Choose font, text size, theme and window pinning")
-        self.btn_toolbar = QPushButton()
-        self.btn_toolbar.setCheckable(True)
-        self.btn_toolbar.setToolTip("Show or hide selection and editing tools")
-        self.btn_statistics = QPushButton("Statistics")
-        self.btn_statistics.setObjectName("statsToggle")
-        self.btn_statistics.setCheckable(True)
-        self.btn_statistics.setToolTip("Show statistics for all visible columns across filtered results")
-
-        card = QFrame()
-        card.setObjectName("card")
-        clay = QGridLayout(card)
-        clay.setContentsMargins(0, 0, 0, 0)
-        clay.setHorizontalSpacing(8)
-        clay.setVerticalSpacing(6)
-        clay.setColumnStretch(1, 1)
-
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        self.layer = QComboBox()
-        self.layer.setObjectName("layerPicker")
-        self.layer.setMinimumWidth(180)
-        self.layer.setMaximumWidth(320)
-        row.addWidget(self.layer, 1)
-        self.btn_refresh = QPushButton("Refresh lists")
-        row.addWidget(self.btn_refresh)
-        self.btn_saved_filters = QPushButton("Saved filters")
-        self.edit = QLineEdit()
-        self.edit.setObjectName("globalSearch")
-        self.edit.setPlaceholderText("Search all attributes…")
-        self.edit.setClearButtonEnabled(True)
-        self.edit.setMinimumWidth(180)
-        self.edit.setMaximumWidth(360)
-        row.addWidget(self.edit, 1)
-        self.btn_clear_filters = QPushButton("Clear filters")
-        self.btn_clear_filters.setToolTip("Clear column filters, search and feature scope; keep the map selection")
-        row.addWidget(self.btn_clear_filters)
-        row.addWidget(self.btn_saved_filters)
-        row.addStretch(1)
-        row.addWidget(self.btn_statistics)
-        row.addWidget(self.btn_toolbar)
-        row.addWidget(self.btn_settings)
-        clay.addWidget(self.field_label("Layer"), 0, 0)
-        clay.addLayout(row, 0, 1)
-        lay.addWidget(card)
-
-        self.selection_tools = QFrame()
-        tools = QHBoxLayout(self.selection_tools)
-        tools.setContentsMargins(0, 0, 0, 0)
-        tools.setSpacing(6)
-        self.btn_columns = QPushButton("Columns…")
-        self.btn_select = QPushButton("Select all")
-        self.btn_unselect = QPushButton("Unselect")
-        self.btn_delete = QPushButton("Delete selected")
-        self.btn_delete.setObjectName("danger")
-        self.btn_delete.setAutoDefault(False)
-        self.btn_delete.setEnabled(False)
-        self.multi_cb = QCheckBox("Multi-select")
-        self.lock_selection_cb = QCheckBox("Lock selection")
-        self.lock_selection_cb.setToolTip(
-            "Keep the current selection unchanged when clicking rows, editing cells, or clicking in Features Preview"
-        )
-        self.scope_combo = QComboBox()
-        self.scope_combo.setObjectName("scopePicker")
-        self.scope_combo.addItem("All features", "all")
-        self.scope_combo.addItem("Selected features", "selected")
-        self.scope_combo.addItem("Visible on map", "visible")
-        self.scope_combo.addItem("Edited and new", "edited")
-        self.scope_combo.setToolTip("Show all features, the QGIS selection, features in the map extent, or unsaved edits")
-        self.freeze_selected_cb = QCheckBox("Freeze list")
-        self.freeze_selected_cb.setToolTip(
-            "Keep this list of selected rows visible while clicking individual features to inspect, edit, or zoom"
-        )
-        self.freeze_selected_cb.hide()
-        self.multi_cb.setToolTip("Click rows to toggle selection without holding Ctrl. Turn off to use Ctrl/Shift selection.")
-        self.selection_status = QLabel("0 selected")
-        self.btn_select.setToolTip("Select all rows on the current page, on the table and map")
-        self.btn_unselect.setToolTip("Clear the table selection and the selected layer's map selection")
-        self.btn_bulk = QPushButton("Bulk edit…")
-        self.btn_autofill = QPushButton("Autofill…")
-        self.btn_replace = QPushButton("Find and replace…")
-        self.btn_calculate = QPushButton("Calculate…")
-        self.btn_fields = QPushButton("Fields ▾")
-        self.btn_fields.setObjectName("fieldsButton")
-        self.fields_menu = QMenu(self.btn_fields)
-        self.btn_add_field = self.fields_menu.addAction("Add field…")
-        self.btn_delete_field = self.fields_menu.addAction("Delete field…")
-        self.btn_fields.setToolTip("Add or delete a layer attribute")
-        self.btn_nearby = QPushButton("Features Preview")
-        self.btn_nearby.setObjectName("statsToggle")
-        self.btn_nearby.setCheckable(True)
-        self.btn_nearby.setChecked(False)
-        self.btn_nearby.setToolTip("Show or hide the layer and selected-feature preview")
-        for widget in (self.btn_columns, self.btn_select, self.btn_unselect):
-            tools.addWidget(widget)
-        tools.addWidget(self.multi_cb)
-        tools.addWidget(self.lock_selection_cb)
-        tools.addWidget(self.scope_combo)
-        tools.addWidget(self.freeze_selected_cb)
-        tools.addStretch(1)
-        tools.addWidget(self.selection_status)
-        tools.addSpacing(6)
-        tools.addWidget(self.btn_nearby)
-        clay.addWidget(self.selection_tools, 1, 0, 1, 2)
-
-        self.table = QTableWidget()
-        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.table.horizontalScrollBar().setSingleStep(20)
-        self.table.setHorizontalHeader(FilterHeader(Qt.Orientation.Horizontal, self.table))
-        self.table.setWordWrap(True)
-        self.table.horizontalHeader().filterRequested.connect(self.open_column_filter)
-        self.table.horizontalHeader().sortRequested.connect(self.sort_header_column)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.setToolTip("Click a row to select it. Ctrl-click adds/removes rows; Shift-click selects a range.")
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.table.horizontalHeader().setToolTip("Click a column name to sort (Shift-click for secondary sort); click its filter below for filtering and column options. Drag a border to resize.")
-        self.table.setShowGrid(False)
-        self.table.verticalHeader().setVisible(True)
-        self.table.verticalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.table.verticalHeader().setDefaultSectionSize(23)
-        self.table.verticalHeader().setToolTip("Row number in the current filtered and sorted results")
-        corner = self.table.findChild(QAbstractButton, "qt_tableview_cornerbutton")
-        if corner is not None:
-            corner_layout = QHBoxLayout(corner)
-            corner_layout.setContentsMargins(0, 0, 0, 0)
-            corner_label = QLabel("#", corner)
-            corner_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            corner_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            corner_layout.addWidget(corner_label)
-        self.table.setProperty("editing", "false")
-        self.statistics_strip = StatisticsStrip(self.table, self)
-        table_area = QFrame()
-        table_area.setObjectName('tableArea')
-        table_layout = QVBoxLayout(table_area)
-        table_layout.setContentsMargins(10, 10, 10, 10)
-        table_layout.setSpacing(0)
-        table_layout.addWidget(self.statistics_strip)
-        table_layout.addWidget(self.table)
-        self.nearby_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.nearby_splitter.setChildrenCollapsible(False)
-        self.nearby_splitter.addWidget(table_area)
-        self.nearby_splitter.setStretchFactor(0, 1)
-        lay.addWidget(self.nearby_splitter, 1)
-
-        pager = QHBoxLayout()
-        pager.addWidget(QLabel("Rows per page"))
-        self.page_size = QComboBox()
-        for size in PAGE_SIZES:
-            self.page_size.addItem(str(size) if size else "All results", size)
-        saved_size = normalize_page_size(QSettings().value("LayerFilter/pageSize", 500))
-        self.page_size.setCurrentIndex(self.page_size.findData(saved_size))
-        self.page_size.setToolTip("All results disables paging for smaller result sets. Large results stay paginated; use Export CSV for the full result set.")
-        pager.addWidget(self.page_size)
-        pager.addStretch(1)
-        self.page_status = QLabel("0 results")
-        self.btn_previous = QPushButton("Previous")
-        self.btn_next = QPushButton("Next")
-        self.btn_previous.setEnabled(False)
-        self.btn_next.setEnabled(False)
-        pager.addWidget(self.page_status)
-        pager.addWidget(self.btn_previous)
-        pager.addWidget(self.btn_next)
-        lay.addLayout(pager)
-
-        self.edit_tools = QFrame()
-        erow = QHBoxLayout(self.edit_tools)
-        erow.setContentsMargins(0, 0, 0, 0)
-        erow.setSpacing(6)
-        self.edit_status = QLabel("No layer")
-        self.edit_cb = QCheckBox("Edit mode")
-        self.edit_cb.setToolTip("Enable editing, then double-click a cell to change it")
-        self.btn_undo = QPushButton("Undo")
-        self.btn_redo = QPushButton("Redo")
-        self.btn_save = QPushButton("Save edits")
-        self.btn_discard = QPushButton("Discard edits")
-        self.btn_save.setEnabled(False)
-        self.btn_discard.setEnabled(False)
-        erow.addWidget(self.edit_cb)
-        erow.addWidget(self.edit_status)
-        erow.addWidget(self.btn_undo)
-        erow.addWidget(self.btn_redo)
-        erow.addWidget(self.btn_bulk)
-        erow.addWidget(self.btn_autofill)
-        erow.addWidget(self.btn_replace)
-        erow.addWidget(self.btn_calculate)
-        erow.addWidget(self.btn_fields)
-        erow.addWidget(self.btn_delete)
-        erow.addStretch(1)
-        clay.addWidget(self.edit_tools, 2, 0, 1, 2)
-
-        bottom = QHBoxLayout()
-        self.status = QLabel("")
-        self.status.setObjectName("status")
-        bottom.addWidget(self.status, 1)
-        self.btn_zoom = QPushButton("Zoom to selected")
-        self.btn_zoom.setEnabled(False)
-        self.btn_zoom.setToolTip("Select one or more features in the table or map to zoom")
-        self.btn_copy = QPushButton("Copy (for Excel)")
-        self.btn_csv = QPushButton("Export CSV")
-        for button in (self.btn_copy, self.btn_csv):
-            button.setToolTip("Copy/export selected rows, or all displayed rows, using visible columns. Formula-like text receives an apostrophe.")
-        for button, label, tooltip in (
-                (self.btn_settings, "Settings", "Settings: font, theme and window pinning"),
-                (self.btn_refresh, "Refresh lists", "Refresh layer data and filter choices"),
-                (self.btn_undo, "Undo", "Undo the last edit"),
-                (self.btn_redo, "Redo", "Redo the last undone edit"),
-                (self.btn_copy, "Copy rows", "Copy selected rows, or the current page, for Excel"),
-                (self.btn_csv, "Export CSV", "Export selected rows, the current page, or all filtered results to CSV")):
-            button.setText("Settings" if button is self.btn_settings else "")
-            button.setAccessibleName(label)
-            button.setToolTip(tooltip)
-            button.setIconSize(QSize(18, 18))
-        tools.insertWidget(tools.count() - 2, self.btn_zoom)
-        for b in (self.btn_copy, self.btn_csv):
-            erow.addWidget(b)
-        erow.addWidget(self.btn_discard)
-        erow.addWidget(self.btn_save)
-        lay.addLayout(bottom)
-
-        self.btn_save.setObjectName("primary")
-        self.btn_discard.setObjectName("danger")
-        for b in self.findChildren(QPushButton):
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_settings.clicked.connect(self.show_settings)
         self.btn_statistics.toggled.connect(self.set_statistics_visible)
         show_statistics = str(QSettings().value("LayerFilter/statisticsVisible", "false")).lower() in ("true", "1")
@@ -505,6 +301,7 @@ class FinderDialog(QDialog):
         self.layer.currentIndexChanged.connect(self.on_layer_changed)
         self.filters_ready = True
         self.edit.textChanged.connect(self.schedule_search)
+        self.edit.textChanged.connect(self.update_clear_button)
         self.page_size.currentIndexChanged.connect(self.on_page_size_changed)
         self.btn_previous.clicked.connect(lambda: self.change_page(-1))
         self.btn_next.clicked.connect(lambda: self.change_page(1))
@@ -551,6 +348,235 @@ class FinderDialog(QDialog):
         if canvas is not None and hasattr(canvas, "extentsChanged"):
             self.hooked_canvas = canvas
             canvas.extentsChanged.connect(self.on_canvas_extents_changed)
+
+    @staticmethod
+    def _quiet_button(text, name="quiet"):
+        button = QPushButton(text)
+        button.setObjectName(name)
+        return button
+
+    def _build_search_row(self):
+        """Layer, search, saved filters, panel toggles and settings."""
+        card = QFrame()
+        card.setObjectName("card")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(4)
+        self.layer = QComboBox()
+        self.layer.setObjectName("layerPicker")
+        self.layer.setAccessibleName("Layer")
+        self.layer.setToolTip("Layer shown in the table")
+        self.layer.setMinimumWidth(200)
+        self.layer.setMaximumWidth(320)
+        self.layer.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.btn_refresh = IconButton("Refresh lists", "Refresh layer data and filter choices")
+        self.edit = QLineEdit()
+        self.edit.setObjectName("globalSearch")
+        self.edit.setAccessibleName("Search all attributes")
+        self.edit.setPlaceholderText("Search all attributes")
+        self.edit.setClearButtonEnabled(True)
+        self.edit.setMinimumWidth(140)
+        self.search_icon = self.edit.addAction(toolbar_icon("search", THEMES[self.theme]["muted"]),
+                                               QLineEdit.ActionPosition.LeadingPosition)
+        self.btn_saved_filters = MenuButton("Saved filters")
+        self.btn_clear_filters = self._quiet_button("Clear filters")
+        self.btn_statistics = self._quiet_button("Statistics", "statsToggle")
+        self.btn_statistics.setCheckable(True)
+        self.btn_statistics.setToolTip("Show statistics for all visible columns across filtered results")
+        self.btn_nearby = self._quiet_button("Features Preview", "statsToggle")
+        self.btn_nearby.setCheckable(True)
+        self.btn_nearby.setToolTip("Show or hide the layer and selected-feature preview")
+        self.btn_toolbar = IconButton("Hide tools")
+        self.btn_toolbar.setCheckable(True)
+        self.btn_settings = IconButton("Settings", "Settings: font, text size, theme and window pinning")
+        row.addWidget(self.layer)
+        row.addWidget(self.btn_refresh)
+        row.addWidget(self.edit, 1)
+        for widget in (self.btn_saved_filters, self.btn_clear_filters, separator(), self.btn_statistics,
+                       self.btn_nearby, separator(), self.btn_toolbar, self.btn_settings):
+            row.addWidget(widget)
+        return card
+
+    def _build_selection_row(self):
+        """Which features are listed, how they are selected, and what to do with them."""
+        tools = QFrame()
+        tools.setObjectName("toolRow")
+        row = QHBoxLayout(tools)
+        row.setContentsMargins(12, 0, 12, 8)
+        row.setSpacing(4)
+        self.scope_combo = QComboBox()
+        self.scope_combo.setObjectName("scopePicker")
+        self.scope_combo.setAccessibleName("Features to show")
+        self.scope_combo.setMinimumWidth(150)
+        self.scope_combo.addItem("All features", "all")
+        self.scope_combo.addItem("Selected features", "selected")
+        self.scope_combo.addItem("Visible on map", "visible")
+        self.scope_combo.addItem("Edited and new", "edited")
+        self.scope_combo.setToolTip("Show all features, the QGIS selection, features in the map extent, or unsaved edits")
+        self.freeze_selected_cb = QCheckBox("Freeze list")
+        self.freeze_selected_cb.setObjectName("freezeList")
+        self.freeze_selected_cb.setToolTip(
+            "Keep this list of selected rows visible while clicking individual features to inspect, edit, or zoom"
+        )
+        self.freeze_selected_cb.hide()
+        self.btn_columns = self._quiet_button("Columns")
+        self.btn_columns.setToolTip("Choose which columns to display, copy and export")
+        self.btn_select = self._quiet_button("Select all")
+        self.multi_cb = QCheckBox("Multi-select")
+        self.lock_selection_cb = QCheckBox("Lock selection")
+        self.lock_selection_cb.setToolTip(
+            "Keep the current selection unchanged when clicking rows, editing cells, or clicking in Features Preview"
+        )
+        self.selection_chip = QFrame()
+        self.selection_chip.setObjectName("selectionChip")
+        chip = QHBoxLayout(self.selection_chip)
+        chip.setContentsMargins(10, 0, 2, 0)
+        chip.setSpacing(4)
+        self.selection_status = QLabel("0 selected")
+        self.btn_unselect = IconButton("Unselect")
+        chip.addWidget(self.selection_status)
+        chip.addWidget(self.btn_unselect)
+        self.selection_chip.hide()
+        self.btn_zoom = IconButton("Zoom to selected")
+        self.btn_zoom.setEnabled(False)
+        self.btn_copy = IconButton("Copy rows", "Copy selected rows, or the current page, for Excel")
+        self.btn_csv = IconButton("Export CSV", "Export selected rows, the current page, or all filtered results to CSV")
+        self.edit_status = QLabel("No layer")
+        self.edit_status.hide()
+        self.edit_cb = self._quiet_button("Edit mode", "editToggle")
+        self.edit_cb.setCheckable(True)
+        row.addWidget(self.scope_combo)
+        row.addWidget(self.freeze_selected_cb)
+        for widget in (self.btn_columns, separator(), self.btn_select):
+            row.addWidget(widget)
+        row.addSpacing(2)
+        row.addWidget(self.multi_cb)
+        row.addSpacing(6)
+        row.addWidget(self.lock_selection_cb)
+        row.addStretch(1)
+        row.addWidget(self.selection_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        for widget in (self.btn_zoom, self.btn_copy, self.btn_csv, separator(),
+                       self.edit_status, self.edit_cb):
+            row.addWidget(widget)
+        return tools
+
+    def _build_edit_bar(self):
+        """Editing commands, shown only while the layer is being edited."""
+        holder = QFrame()
+        holder.setObjectName("toolRow")
+        holder_layout = QVBoxLayout(holder)
+        holder_layout.setContentsMargins(0, 0, 0, 10)
+        bar = QFrame()
+        bar.setObjectName("editBar")
+        holder_layout.addWidget(bar)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(12, 7, 12, 7)
+        row.setSpacing(4)
+        self.btn_undo = IconButton("Undo", "Undo the last edit")
+        self.btn_redo = IconButton("Redo", "Redo the last undone edit")
+        self.btn_bulk = self._quiet_button("Bulk edit…")
+        self.btn_autofill = self._quiet_button("Autofill…")
+        self.btn_replace = self._quiet_button("Find and replace…")
+        self.btn_calculate = self._quiet_button("Calculate…")
+        self.btn_fields = MenuButton("Fields")
+        self.btn_fields.setToolTip("Add or delete a layer attribute")
+        self.fields_menu = QMenu(self.btn_fields)
+        self.btn_add_field = self.fields_menu.addAction("Add field…")
+        self.btn_delete_field = self.fields_menu.addAction("Delete field…")
+        self.btn_delete = self._quiet_button("Delete selected", "danger")
+        self.btn_delete.setEnabled(False)
+        self.btn_discard = QPushButton("Discard edits")
+        self.btn_discard.setToolTip("Roll back every unsaved change on this layer")
+        self.btn_discard.setEnabled(False)
+        self.btn_save = self._quiet_button("Save edits", "primary")
+        self.btn_save.setToolTip("Save every unsaved change on this layer")
+        self.btn_save.setEnabled(False)
+        for widget in (self.btn_undo, self.btn_redo, separator(), self.btn_bulk, self.btn_autofill, self.btn_replace,
+                       self.btn_calculate, self.btn_fields, separator(), self.btn_delete):
+            row.addWidget(widget)
+        row.addStretch(1)
+        row.addWidget(self.btn_discard)
+        row.addSpacing(2)
+        row.addWidget(self.btn_save)
+        holder.hide()
+        return holder
+
+    def _build_table_area(self):
+        """The table with its statistics, and the optional preview beside it."""
+        self.table = QTableWidget()
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.horizontalScrollBar().setSingleStep(20)
+        header = FilterHeader(Qt.Orientation.Horizontal, self.table)
+        self.table.setHorizontalHeader(header)
+        self.table.setWordWrap(True)
+        header.filterRequested.connect(self.open_column_filter)
+        header.sortRequested.connect(self.sort_header_column)
+        header.setStretchLastSection(False)
+        header.setToolTip("Click a column name to sort (Shift-click for secondary sort); click its filter below for filtering and column options. Drag a border to resize.")
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setToolTip("Click a row to select it. Ctrl-click adds/removes rows; Shift-click selects a range.")
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setVisible(True)
+        self.table.verticalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.table.verticalHeader().setToolTip("Row number in the current filtered and sorted results")
+        self.table.setProperty("editing", "false")
+        self.statistics_strip = StatisticsStrip(self.table, self)
+        self.empty_state = EmptyState(self.table, self.clear_filters)
+        self.table_area = QFrame()
+        self.table_area.setObjectName("tableArea")
+        self.table_area.setProperty("editing", "false")
+        frame = QVBoxLayout(self.table_area)
+        frame.setContentsMargins(1, 1, 1, 1)
+        body = RoundedBody()
+        frame.addWidget(body)
+        table_layout = QVBoxLayout(body)
+        table_layout.setContentsMargins(0, 0, 0, 0)
+        table_layout.setSpacing(0)
+        table_layout.addWidget(self.statistics_strip)
+        table_layout.addWidget(self.table)
+        self.nearby_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.nearby_splitter.setChildrenCollapsible(False)
+        self.nearby_splitter.setHandleWidth(8)
+        self.nearby_splitter.addWidget(self.table_area)
+        self.nearby_splitter.setStretchFactor(0, 1)
+        margins = QHBoxLayout()
+        margins.setContentsMargins(12, 0, 12, 0)
+        margins.addWidget(self.nearby_splitter)
+        return margins
+
+    def _build_bottom_row(self):
+        """Status message, support link and paging."""
+        row = QHBoxLayout()
+        row.setContentsMargins(12, 7, 12, 7)
+        row.setSpacing(8)
+        self.status = ElidedLabel("")
+        self.status.setObjectName("status")
+        self.support_button = support_button(self.theme)
+        self.page_size = QComboBox()
+        self.page_size.setAccessibleName("Rows per page")
+        for size in PAGE_SIZES:
+            self.page_size.addItem(str(size) if size else "All results", size)
+        saved_size = normalize_page_size(QSettings().value("LayerFilter/pageSize", 500))
+        self.page_size.setCurrentIndex(self.page_size.findData(saved_size))
+        self.page_size.setToolTip("All results disables paging for smaller result sets. Large results stay paginated; use Export CSV for the full result set.")
+        self.page_status = soft_label("0 results")
+        self.page_label = soft_label()
+        self.btn_previous = IconButton("Previous page")
+        self.btn_next = IconButton("Next page")
+        self.btn_previous.setEnabled(False)
+        self.btn_next.setEnabled(False)
+        row.addWidget(self.status, 1)
+        for widget in (self.support_button, separator(), soft_label("Rows per page"), self.page_size, self.page_status):
+            row.addWidget(widget)
+        pages = QHBoxLayout()
+        pages.setSpacing(2)
+        for widget in (self.btn_previous, self.page_label, self.btn_next):
+            pages.addWidget(widget)
+        row.addLayout(pages)
+        return row
 
     def apply_flags(self):
         flags = (Qt.WindowType.Window | Qt.WindowType.WindowTitleHint | Qt.WindowType.WindowSystemMenuHint |
@@ -607,19 +633,39 @@ class FinderDialog(QDialog):
             return
         self.change_undo_stack(redo)
 
-    @staticmethod
-    def toolbar_separator():
-        separator = QFrame()
-        separator.setObjectName("toolSeparator")
-        separator.setFixedSize(1, 22)
-        return separator
-
     def set_toolbar_visible(self, visible):
-        for widget in (self.selection_tools, self.edit_tools):
-            widget.setVisible(visible)
-        self.btn_toolbar.setText("Tools ▴" if visible else "Tools ▾")
-        self.btn_toolbar.setAccessibleName("Hide tools" if visible else "Show tools")
+        self.selection_tools.setVisible(visible)
+        self.edit_tools.setVisible(visible and self.edit_cb.isChecked())
+        label = "Hide tools" if visible else "Show tools"
+        self.btn_toolbar.setText(label)
+        self.btn_toolbar.setAccessibleName(label)
+        self.btn_toolbar.setToolTip(label + " for selecting and editing")
+        self.update_toolbar_icon()
         QSettings().setValue("LayerFilter/toolbarVisible", visible)
+
+    def update_toolbar_icon(self):
+        name = "up" if self.btn_toolbar.isChecked() else "down"
+        self.btn_toolbar.setIcon(toolbar_icon(name, THEMES[self.theme]["text_soft"]))
+
+    def has_active_filters(self):
+        return bool(self.edit.text() or self.current_scope() != "all"
+                    or self.table.horizontalHeader().filtered_columns)
+
+    def update_clear_button(self, *args):
+        self.btn_clear_filters.setEnabled(self.current_layer() is not None and self.has_active_filters())
+        self.btn_clear_filters.setToolTip(
+            "Clear column filters, search and feature scope; keep the map selection"
+            if self.btn_clear_filters.isEnabled() else "No filters to clear")
+
+    def update_empty_state(self):
+        """Explain an empty result and offer the way back, in the space where rows would be."""
+        if self.result_ids is None or self.result_ids or not self.fields:
+            self.empty_state.hide()
+        elif self.has_active_filters():
+            self.empty_state.show_message("No matching records",
+                                          "Adjust a column filter or search to see results.", True)
+        else:
+            self.empty_state.show_message("This layer has no features", "Add features in QGIS to see them here.", False)
 
     def cancel_statistics(self):
         self.statistics_version += 1
@@ -718,17 +764,32 @@ class FinderDialog(QDialog):
                     self.nearby_preview_dialog.update_labels()
                 else:
                     self.nearby_preview_dialog.canvas.refresh()
-        for button, name in ((self.btn_settings, "settings"), (self.btn_refresh, "refresh"),
-                             (self.btn_undo, "undo"), (self.btn_redo, "redo"),
-                             (self.btn_copy, "copy"), (self.btn_csv, "export"),
-                             (self.btn_columns, "columns"), (self.btn_select, "select"),
-                             (self.btn_nearby, "nearby"), (self.btn_fields, "fields")):
-            button.setIcon(toolbar_icon(name, THEMES[self.theme]["text"]))
-            button.setIconSize(QSize(16, 16))
-        self.btn_save.setIcon(toolbar_icon("save", THEMES[self.theme]["accent"]))
-        self.btn_save.setIconSize(QSize(16, 16))
-        self.btn_add_field.setIcon(toolbar_icon("fieldAdd", THEMES[self.theme]["text"]))
-        self.btn_delete_field.setIcon(toolbar_icon("fieldDelete", THEMES[self.theme]["text"]))
+        if isinstance(self.nearby_preview_dialog, (EmptyPreviewPanel, NearbyPreviewPanel)):
+            self.nearby_preview_dialog.set_theme(self.theme)
+        colors = THEMES[self.theme]
+        size = icon_size(QFont(self.font_family, self.font_size))
+        for button, name, color, checked in (
+                (self.btn_settings, "settings", "text_soft", None), (self.btn_refresh, "refresh", "text_soft", None),
+                (self.btn_undo, "undo", "text_soft", None), (self.btn_redo, "redo", "text_soft", None),
+                (self.btn_copy, "copy", "text_soft", None), (self.btn_csv, "export", "text_soft", None),
+                (self.btn_zoom, "zoom", "text_soft", None), (self.btn_unselect, "close", "sel_fg", None),
+                (self.btn_previous, "left", "text_soft", None), (self.btn_next, "right", "text_soft", None),
+                (self.btn_columns, "columns", "text_soft", None), (self.btn_select, "select", "text_soft", None),
+                (self.btn_saved_filters, "bookmark", "text_soft", None),
+                (self.btn_statistics, "stats", "text_soft", "sel_fg"),
+                (self.btn_nearby, "nearby", "text_soft", "sel_fg"), (self.edit_cb, "edit", "text_soft", "sel_fg"),
+                (self.btn_fields, "fields", "text_soft", None), (self.btn_delete, "trash", "danger", None),
+                (self.btn_save, "save", "accent_text", None)):
+            button.setIcon(toolbar_icon(name, colors[color], colors["dis_text"], colors[checked] if checked else None))
+            button.setIconSize(size)
+        self.btn_toolbar.setIconSize(size)
+        self.update_toolbar_icon()
+        self.search_icon.setIcon(toolbar_icon("search", colors["muted"]))
+        style_support_button(self.support_button, self.theme)
+        self.support_button.setIconSize(size)
+        self.btn_add_field.setIcon(toolbar_icon("fieldAdd", colors["text_soft"], colors["dis_text"]))
+        self.btn_delete_field.setIcon(toolbar_icon("fieldDelete", colors["text_soft"], colors["dis_text"]))
+        self.update_layer_icons()
         for cb in self.findChildren(QComboBox):
             style_combo_popup(cb, self.theme, self.font_family, self.font_size)
         for row in self.filter_rows:
@@ -738,27 +799,20 @@ class FinderDialog(QDialog):
         metrics = QFontMetrics(font)
         self.table.setFont(font)
         self.statistics_strip.setFont(font)
-        self.statistics_strip.background = THEMES[self.theme]["surface"]
-        self.statistics_strip.border = THEMES[self.theme]["border"]
-        self.statistics_strip.foreground = THEMES[self.theme]["text_soft"]
-        self.statistics_strip.card_background = THEMES[self.theme]["surface"]
-        self.statistics_strip.accent = THEMES[self.theme]["accent"]
-        self.statistics_strip.title_color = THEMES[self.theme]["text"]
-        self.statistics_strip.background = THEMES[self.theme]["bg"]
+        for attribute, token in (("background", "alt"), ("grid", "grid"), ("foreground", "text_soft"),
+                                 ("missing", "missing"), ("accent", "accent")):
+            setattr(self.statistics_strip, attribute, colors[token])
         self.statistics_strip.update_height()
-        self.table.horizontalHeader().setFont(font)
-        self.table.verticalHeader().setDefaultSectionSize(max(23, metrics.height() + 10))
-        self.apply_column_layout()
-        for label in self.findChildren(QLabel):
-            if label.objectName() == "fieldlabel":
-                label.setFixedWidth(max(66, metrics.horizontalAdvance("Selection") + 12))
         header = self.table.horizontalHeader()
-        header.setMinimumSectionSize(max(90, metrics.horizontalAdvance("Filter…") + 36))
-        header.icon_color = THEMES[self.theme]["muted"]
-        header.active_color = THEMES[self.theme]["accent"]
-        header.active_background = THEMES[self.theme]["sel_bg"]
-        header.filter_background = THEMES[self.theme]["surface"]
-        header.filter_border = THEMES[self.theme]["border"]
+        header.setFont(font)
+        for attribute, token in (("background", "alt"), ("text_color", "text"), ("tag_color", "muted"),
+                                 ("grid", "grid"), ("border", "border"), ("active_color", "accent"),
+                                 ("active_background", "sel_bg"), ("active_text", "sel_fg"),
+                                 ("filter_background", "surface")):
+            setattr(header, attribute, colors[token])
+        header.setMinimumSectionSize(max(90, metrics.horizontalAdvance("Filter") + 44))
+        self.table.verticalHeader().setDefaultSectionSize(self.row_height())
+        self.apply_column_layout()
         header.updateGeometry()
         header.viewport().update()
         for row in self.filter_rows:
@@ -796,12 +850,20 @@ class FinderDialog(QDialog):
         QSettings().setValue("LayerFilter/theme", self.theme)
         self.apply_theme()
 
-    @staticmethod
-    def field_label(text):
-        lb = QLabel(text)
-        lb.setObjectName("fieldlabel")
-        lb.setFixedWidth(66)
-        return lb
+    def row_height(self):
+        return max(27, QFontMetrics(QFont(self.font_family, self.font_size)).height() + 12)
+
+    def update_layer_icons(self):
+        """Show each layer's geometry type beside its name."""
+        names = {Qgis.GeometryType.Point: "layerPoint", Qgis.GeometryType.Line: "layerLine",
+                 Qgis.GeometryType.Polygon: "layerPolygon"}
+        icons = {}
+        for index in range(self.layer.count()):
+            layer = QgsProject.instance().mapLayer(self.layer.itemData(index))
+            name = names.get(layer.geometryType(), "layerTable") if layer is not None else "layerTable"
+            if name not in icons:
+                icons[name] = toolbar_icon(name, THEMES[self.theme]["text_soft"])
+            self.layer.setItemIcon(index, icons[name])
 
     def add_filter_row(self, *args):
         widget = QFrame(self, Qt.WindowType.Popup)
@@ -809,68 +871,84 @@ class FinderDialog(QDialog):
         widget.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+        heading = QHBoxLayout()
+        heading.setSpacing(6)
+        type_label = QLabel("abc")
+        type_label.setObjectName("typeTag")
         label = QLabel("Filter")
-        font = label.font()
-        font.setBold(True)
-        label.setFont(font)
-        layout.addWidget(label)
+        label.setObjectName("popupTitle")
+        wrap_text = QCheckBox("Wrap text")
+        wrap_text.setToolTip("Wrap this column's cells. Drag its border to choose the width; filtering keeps this setting.")
+        heading.addWidget(type_label)
+        heading.addWidget(label, 1)
+        heading.addWidget(wrap_text)
+        layout.addLayout(heading)
         ascending = QPushButton("Ascending")
         descending = QPushButton("Descending")
         for button in (ascending, descending):
-            button.setObjectName("sortOption")
             button.setCheckable(True)
             button.setAutoDefault(False)
             button.setParent(widget)
             button.hide()
-        wrap_text = QCheckBox("Wrap text")
-        wrap_text.setToolTip("Wrap this column's cells. Drag its border to choose the width; filtering keeps this setting.")
-        layout.addWidget(wrap_text)
-        number_controls = QFrame()
-        number_layout = QHBoxLayout(number_controls)
-        number_layout.setContentsMargins(0, 0, 0, 0)
-        number_layout.addWidget(QLabel("Number display"))
+        label_width = QFontMetrics(QFont(self.font_family, self.font_size)).horizontalAdvance("Condition") + 12
+
+        def labelled(text, *widgets):
+            holder = QFrame()
+            line = QHBoxLayout(holder)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(10)
+            caption = soft_label(text)
+            caption.setMinimumWidth(label_width)
+            line.addWidget(caption)
+            for item in widgets:
+                line.addWidget(item, 0 if isinstance(item, QLabel) else 1)
+            layout.addWidget(holder)
+            return holder, caption
+
         number_format = QComboBox()
         for option_label, option_value in (("Original", "original"), ("Hide trailing zeros", "trim"),
                              ("Whole numbers (rounded)", "whole"), ("1 decimal place", "1"),
                              ("2 decimal places", "2"), ("3 decimal places", "3")):
             number_format.addItem(option_label, option_value)
         number_format.setToolTip("Display only. Rounded formats do not change stored values; editing uses the original value.")
-        number_layout.addWidget(number_format, 1)
-        layout.addWidget(number_controls)
+        number_controls, _caption = labelled("Display", number_format)
         field = QComboBox(widget)
         field.hide()  # The column/chip chooses the field; keep the existing filter model.
         operator = QComboBox()
         operator.addItems(FILTER_OPERATORS)
-        condition = QHBoxLayout()
-        condition.addWidget(QLabel("Condition"))
-        condition.addWidget(operator, 1)
-        layout.addLayout(condition)
+        labelled("Condition", operator)
         value = CheckableValueCombo()
-        layout.addWidget(value)
+        value.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         upper = QLineEdit()
         upper.setPlaceholderText("To (inclusive)")
         upper.hide()
-        layout.addWidget(upper)
+        upper_label = soft_label("to")
+        upper_label.hide()
+        value_row, value_label = labelled("Value", value, upper_label, upper)
         choices = ValuePopup(value, embedded=True)
         choices.done_button.hide()
-        choices.list.setMinimumHeight(100)
-        choices.list.setMaximumHeight(260)
         layout.addWidget(choices)
-        footer = QHBoxLayout()
-        remove = QPushButton("Clear filter")
+        footer_frame = QFrame()
+        footer_frame.setObjectName("popupFooter")
+        footer = QHBoxLayout(footer_frame)
+        footer.setContentsMargins(0, 10, 0, 0)
+        remove = self._quiet_button("Clear filter")
         remove.setAutoDefault(False)
-        remove.setObjectName("danger")
-        done = QPushButton("Done")
+        done = self._quiet_button("Done", "primary")
         done.setAutoDefault(False)
         done.clicked.connect(widget.hide)
         footer.addWidget(remove)
         footer.addStretch(1)
         footer.addWidget(done)
-        layout.addLayout(footer)
+        layout.addWidget(footer_frame)
+        finish_buttons(widget)
         row = SimpleNamespace(widget=widget, label=label, field=field, operator=operator,
                               value=value, upper=upper, remove=remove, choices=choices,
                               ascending=ascending, descending=descending, wrap_text=wrap_text,
-                              number_controls=number_controls, number_format=number_format)
+                              number_controls=number_controls, number_format=number_format,
+                              type_label=type_label, value_row=value_row, value_label=value_label,
+                              upper_label=upper_label)
         wrap_text.toggled.connect(lambda checked: self.set_column_wrap(row.field.currentText(), checked))
         number_format.currentIndexChanged.connect(lambda *args: self.set_number_format(row.field.currentText(), number_format.currentData()))
         ascending.clicked.connect(lambda: self.sort_filter_column(row, Qt.SortOrder.AscendingOrder))
@@ -925,6 +1003,8 @@ class FinderDialog(QDialog):
         layer = self.current_layer()
         field = layer.fields().field(row.field.currentText()) if layer and column >= 0 else None
         row.number_controls.setVisible(field_kind(field) in ("integer", "number"))
+        row.type_label.setText(type_tag(field_kind(field)))
+        row.choices.set_theme(self.theme)
         blocked = row.number_format.blockSignals(True)
         row.number_format.setCurrentIndex(max(0, row.number_format.findData(self.number_formats().get(row.field.currentText(), "original"))))
         row.number_format.blockSignals(blocked)
@@ -938,10 +1018,9 @@ class FinderDialog(QDialog):
             position = header.viewport().mapToGlobal(QPoint(x, header.height()))
         screen = QApplication.screenAt(position) or QApplication.primaryScreen()
         available = screen.availableGeometry()
-        row.choices.list.setMaximumHeight(max(100, min(260, available.height() - 260)))
         row.widget.layout().activate()
         row.widget.adjustSize()
-        width = min(max(420, row.widget.sizeHint().width()), available.width() - 16)
+        width = min(max(344, row.widget.sizeHint().width()), available.width() - 16)
         height = min(row.widget.sizeHint().height(), available.height() - 16)
         row.widget.resize(width, height)
         x = max(available.left() + 8, min(position.x(), available.right() - width - 8))
@@ -1065,6 +1144,7 @@ class FinderDialog(QDialog):
             header.filtered_columns = active_columns
             header.filter_labels = filter_labels
             header.viewport().update()
+            self.update_clear_button()
 
     def populate_filter_field(self, row, name=None):
         blocked = row.field.blockSignals(True)
@@ -1087,8 +1167,11 @@ class FinderDialog(QDialog):
             row.value.setEnabled(active)
             row.choices.setVisible(equals)
             row.upper.setVisible(operation == "Between")
+            row.upper_label.setVisible(operation == "Between")
+            row.value_row.setVisible(not equals and operation not in ("Is empty", "Is not empty"))
+            row.value_label.setText("Range" if operation == "Between" else "Value")
             row.upper.setEnabled(active)
-            row.value.lineEdit().setPlaceholderText("From (inclusive)" if operation == "Between" else "Type or choose a value")
+            row.value.lineEdit().setPlaceholderText("From" if operation == "Between" else "Type or choose a value")
         self.update_filter_rows_layout()
 
 
@@ -1169,10 +1252,9 @@ class FinderDialog(QDialog):
         if not key:
             return
         header = self.table.horizontalHeader()
-        metrics = header.fontMetrics()
         widths = self.saved_column_widths(key)
-        for name in self.fields:
-            widths[name] = max(90, header.minimumSectionSize(), metrics.horizontalAdvance(name) + 36)
+        for column, name in enumerate(self.fields):
+            widths[name] = max(90, header.minimumSectionSize(), header.width_for_name(name, header.kind(column)))
         self.pending_column_widths[key] = widths
         self.apply_column_layout()
         self.column_layout_timer.start()
@@ -1230,12 +1312,15 @@ class FinderDialog(QDialog):
             number_formats = self.number_formats()
             layer = self.current_layer()
             # Keep viewport expansion from being saved as an explicit field width.
-            self.table.horizontalHeader().setStretchLastSection(False)
+            header = self.table.horizontalHeader()
+            header.setStretchLastSection(False)
+            header.column_kinds = [field_kind(layer.fields().field(name)) if layer else "text" for name in self.fields]
             for column, name in enumerate(self.fields):
                 if name not in self.column_delegates:
                     self.column_delegates[name] = ColumnTextDelegate(self.table)
                 delegate = self.column_delegates[name]
-                delegate.field_kind = field_kind(layer.fields().field(name)) if layer else "text"
+                delegate.field_kind = header.column_kinds[column]
+                delegate.edit_color = THEMES[self.theme]["accent"]
                 delegate.number_format = number_formats.get(name, "original")
                 delegate.value_map = []
                 if layer:
@@ -1257,9 +1342,7 @@ class FinderDialog(QDialog):
                 elif name in wrapped:
                     self.table.setColumnWidth(column, 280)
                 else:
-                    header = self.table.horizontalHeader()
-                    width = header.fontMetrics().horizontalAdvance(name) + 36
-                    self.table.setColumnWidth(column, max(90, width))
+                    self.table.setColumnWidth(column, max(90, header.width_for_name(name, delegate.field_kind)))
             self.resize_wrapped_rows()
         finally:
             self.applying_column_layout = previous
@@ -1276,7 +1359,7 @@ class FinderDialog(QDialog):
             self.table.resizeRowsToContents()
             self._rows_were_wrapped = True
         else:
-            height = max(23, QFontMetrics(QFont(self.font_family, self.font_size)).height() + 10)
+            height = self.row_height()
             self.table.verticalHeader().setDefaultSectionSize(height)
             if self._rows_were_wrapped:
                 for row in range(self.table.rowCount()):
@@ -1302,25 +1385,33 @@ class FinderDialog(QDialog):
         dialog.setWindowTitle("Visible columns")
         dialog.setStyleSheet(self.styleSheet())
         dialog.resize(340, 440)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Choose columns to display, copy and export."))
-        columns = QListWidget()
+        layout = dialog_body(dialog)
+        layout.addWidget(soft_label("Choose columns to display, copy and export.", wrap=True))
+        columns = ClickableCheckList()
         for index, name in enumerate(self.fields):
             item = QListWidgetItem(name, columns)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked if self.table.isColumnHidden(index) else Qt.CheckState.Checked)
-        layout.addWidget(columns)
-        show_all = QPushButton("Show all columns")
+        layout.addWidget(columns, 1)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        show_all = QPushButton("Show all")
+        show_all.setToolTip("Check every column")
         show_all.clicked.connect(lambda: [columns.item(i).setCheckState(Qt.CheckState.Checked)
                                          for i in range(columns.count())])
-        layout.addWidget(show_all)
-        fit_widths = QPushButton("Fit widths to column names")
+        fit_widths = QPushButton("Fit widths to names")
         fit_widths.setToolTip("Immediately resize all columns to fit their names")
         fit_widths.clicked.connect(self.fit_column_widths_to_names)
-        layout.addWidget(fit_widths)
+        for button in (show_all, fit_widths):
+            button.setAutoDefault(False)
+            actions.addWidget(button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Apply")
-        layout.addWidget(buttons)
+        apply_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        apply_button.setText("Apply")
+        apply_button.setObjectName("primary")
+        dialog_footer(dialog, buttons)
 
         def accept():
             if not any(columns.item(i).checkState() == Qt.CheckState.Checked for i in range(columns.count())):
@@ -1414,6 +1505,7 @@ class FinderDialog(QDialog):
         if i < 0:
             i = 0 if self.layer.count() else -1
         self.layer.setCurrentIndex(i)
+        self.update_layer_icons()
         self.layer.blockSignals(False)
         if self.layer.currentData() == previous and previous is not None:
             if refresh_current:
@@ -2139,10 +2231,11 @@ class FinderDialog(QDialog):
         if not self.current_layer():
             return
         menu = QMenu(self)
-        save = menu.addAction("Save current filters…")
+        color = THEMES[self.theme]["text_soft"]
+        save = menu.addAction(toolbar_icon("plus", color), "Save current filters…")
         entries = self.saved_filters()
-        load_menu = menu.addMenu("Load")
-        delete_menu = menu.addMenu("Delete")
+        load_menu = menu.addMenu(toolbar_icon("bookmark", color), "Load")
+        delete_menu = menu.addMenu(toolbar_icon("trash", color), "Delete")
         load_menu.setEnabled(bool(entries))
         delete_menu.setEnabled(bool(entries))
         for name in sorted(entries):
@@ -2306,12 +2399,16 @@ class FinderDialog(QDialog):
             self.btn_previous.setEnabled(False)
             self.btn_next.setEnabled(False)
             self.page_status.setText("Finding matches…" if self.query_task is not None else "0 results")
+            self.page_label.clear()
+            self.update_empty_state()
             return
         window = page_window(len(self.result_ids), self.page, size)
         self.page = window.page
         start = window.start + 1 if self.result_ids else 0
-        self.page_status.setText("{}–{} of {}  |  Page {} of {}".format(
-            start, window.stop, len(self.result_ids), window.page + 1, window.pages))
+        self.page_status.setText("{}–{} of {}".format(start, window.stop, len(self.result_ids))
+                                 if self.result_ids else "0 results")
+        self.page_label.setText("Page {} of {}".format(window.page + 1, window.pages) if self.result_ids else "")
+        self.update_empty_state()
         self.btn_previous.setEnabled(window.page > 0)
         self.btn_next.setEnabled(window.page + 1 < window.pages)
 
@@ -2502,7 +2599,7 @@ class FinderDialog(QDialog):
             readonly_columns = {c for c in visible_columns
                                 if form.readOnly(c) or (hasattr(layer_fields[c], "isReadOnly")
                                                         and layer_fields[c].isReadOnly())}
-            edited_bg = QBrush(QColor("#365345" if self.theme == "dark" else "#d8efdf"))
+            edited_bg = QBrush(QColor(THEMES[self.theme]["surface"]))
             clear_bg = QBrush()
             base_flags = QTableWidgetItem().flags()
 
@@ -2536,6 +2633,8 @@ class FinderDialog(QDialog):
                     if reused:
                         item.setText(text)
                     item.setData(NULL_ROLE, v is None or v == NULL)
+                    if reused or c in feat_changed:
+                        item.setData(EDITED_ROLE, c in feat_changed)
                     if c in feat_changed:
                         item.setBackground(edited_bg)
                         tooltip = "Unsaved attribute change"
@@ -2557,7 +2656,6 @@ class FinderDialog(QDialog):
                     if not reused:
                         self.table.setItem(r, c, item)
             self._populated_columns = visible_set
-            r = len(page_features)
 
             if self.sort_field in self.fields:
                 self.table.horizontalHeader().setSortIndicator(self.fields.index(self.sort_field), self.sort_order)
@@ -2577,9 +2675,8 @@ class FinderDialog(QDialog):
                 else:
                     self.table.horizontalScrollBar().setValue(self.table.horizontalScrollBar().maximum())
             self.select_table_fids(previous_selection)
-            message = ("No matching records. Adjust a column filter or search to see results."
-                       if not self.result_ids else
-                       "{} record(s)  |  click a column name to sort or its filter below".format(r))
+            total = len(self.result_ids)
+            message = "No matching records" if not total else "{:,} record{}".format(total, "" if total == 1 else "s")
             if self.pending_notice:
                 notice_text, require_modified = (
                     self.pending_notice if isinstance(self.pending_notice, tuple) else (self.pending_notice, True)
@@ -2666,9 +2763,9 @@ class FinderDialog(QDialog):
 
     def apply_edit_state(self, on):
         self.table.setProperty("editing", "true" if on else "false")
-        sty = self.table.style()
-        sty.unpolish(self.table)
-        sty.polish(self.table)
+        self.table_area.setProperty("editing", "true" if on else "false")
+        restyle(self.table_area)
+        self.edit_tools.setVisible(on and self.btn_toolbar.isChecked())
         self.table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
             if on else QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -2691,6 +2788,7 @@ class FinderDialog(QDialog):
         color = THEMES[self.theme]["accent" if can_edit else "muted"]
         self.edit_status.setText("<b style='color:{}'>{}</b>".format(color, text))
         self.edit_status.setToolTip(reason)
+        self.edit_status.setVisible(layer is not None and not can_edit)
         self.apply_edit_state(on)
 
     def attribute_editability(self):
@@ -2874,7 +2972,8 @@ class FinderDialog(QDialog):
             changed = layer.editBuffer().changedAttributeValues().get(fid, {}) if layer.editBuffer() else {}
             self.table.blockSignals(True)
             try:
-                item.setBackground(QBrush(QColor("#365345" if self.theme == "dark" else "#d8efdf")) if col in changed else QBrush())
+                item.setBackground(QBrush(QColor(THEMES[self.theme]["surface"])) if col in changed else QBrush())
+                item.setData(EDITED_ROLE, col in changed)
                 item.setToolTip("Unsaved attribute change" if col in changed else "")
                 item.setData(NULL_ROLE, new is None or new == NULL)
             finally:
@@ -3200,11 +3299,12 @@ class FinderDialog(QDialog):
     def update_selection_status(self):
         layer = self.current_layer()
         locked = self.lock_selection_cb.isChecked()
-        self.btn_clear_filters.setEnabled(layer is not None)
+        self.update_clear_button()
         on_page = len(self.selected_rows())
         total = layer.selectedFeatureCount() if layer else 0
         text = "{} selected".format(total) if total == on_page else "{} selected ({} on page)".format(total, on_page)
         self.selection_status.setText(text + " · locked" if locked else text)
+        self.selection_chip.setVisible(total > 0)
         self.btn_select.setEnabled(not locked and self.table.rowCount() > 0)
         self.btn_copy.setEnabled(self.table.rowCount() > 0)
         self.btn_csv.setEnabled(self.table.rowCount() > 0)

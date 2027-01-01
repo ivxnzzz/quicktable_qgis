@@ -19,6 +19,8 @@ from qgis.core import (
 
 from .editing import INTEGER_LIMITS, attribute_text, convert_attribute, validate_change, validation_request
 from .tasks import field_kind
+from .themes import THEMES, toolbar_icon
+from .widgets import restyle
 
 
 def _same_attribute_value(first, second):
@@ -634,6 +636,7 @@ def delete_selected(owner, ui=None):
     question = ui.QMessageBox(owner)
     question.setWindowTitle("Delete selected features")
     question.setIcon(QMessageBox.Icon.Warning)
+    question.setIconPixmap(toolbar_icon("warn", THEMES[owner.theme]["danger"]).pixmap(32, 32))
     question.setTextFormat(Qt.TextFormat.PlainText)
     question.setText("Delete {} selected feature(s) from '{}'?".format(len(fids), layer.name()))
     question.setInformativeText(
@@ -641,6 +644,8 @@ def delete_selected(owner, ui=None):
         "The deletion stays unsaved until you click Save edits. Discard edits rolls back all unsaved changes."
     )
     delete_btn = question.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
+    delete_btn.setObjectName("dangerFill")
+    restyle(delete_btn)
     cancel_btn = question.addButton(QMessageBox.StandardButton.Cancel)
     question.setDefaultButton(cancel_btn)
     question.setEscapeButton(cancel_btn)

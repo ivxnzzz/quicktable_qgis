@@ -560,7 +560,9 @@ def collect_column_statistics(task, source, columns, ids, max_distinct=MAX_STAT_
             categories = state.categories
             meta["distinct"] = len(categories)
             if len(categories) <= 30:
-                meta["top"] = sorted(categories.items(), key=lambda item: (-item[1], item[0].casefold()))[:2]
+                meta["top"] = sorted(categories.items(), key=lambda item: (-item[1], item[0].casefold()))[:3]
+            if categories and field_kind(fields[state.index]) in ("date", "datetime"):
+                meta["range"] = (min(categories), max(categories))
         if state.numeric and state.numeric_count:
             bins = [0] * STAT_HISTOGRAM_BINS
             meta["histogram"] = bins

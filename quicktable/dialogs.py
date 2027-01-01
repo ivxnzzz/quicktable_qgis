@@ -2,18 +2,60 @@
 
 from qgis.PyQt.QtCore import Qt, QTimer, QMetaType, QSize, QStringListModel
 from qgis.PyQt.QtGui import QPalette, QColor, QFont, QFontMetrics
-from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout,
+from qgis.PyQt.QtWidgets import (QDialog, QHBoxLayout,
                                  QComboBox, QLineEdit, QTableWidget, QTableWidgetItem,
                                  QLabel, QPushButton, QAbstractItemView, QCompleter,
-                                 QCheckBox, QListWidget, QListWidgetItem, QDialogButtonBox,
+                                 QCheckBox, QListWidgetItem, QDialogButtonBox,
                                  QFontComboBox, QSpinBox, QStyledItemDelegate, QStyle,
-                                 QPlainTextEdit, QFormLayout, QGroupBox)
+                                 QPlainTextEdit, QFormLayout, QFrame, QHeaderView)
 from qgis.core import QgsExpression, QgsFeatureRequest, QgsApplication, QgsTask, QgsVectorLayerFeatureSource, NULL
 
 from .editing import attribute_text, convert_attribute
 from .table_actions import evaluate_expression_values
 from .tasks import replace_suggestions, replace_columns_snapshot
-from .themes import THEMES, _fill, build_css, dark_palette, style_combo_popup
+from .filter_widgets import ClickableCheckList
+from .themes import THEMES, _fill, build_css, dark_palette, style_combo_popup, toolbar_icon
+from .widgets import (UNDO_HINT, ChangesTable, CheckListDelegate, IconButton, SegmentedControl, dialog_body,
+                      dialog_footer, form_row, section_title, set_hint, soft_label, style_support_button,
+                      support_button)
+
+
+def _form():
+    """Create a form with the label column and spacing every dialog shares."""
+    form = QFormLayout()
+    form.setHorizontalSpacing(12)
+    form.setVerticalSpacing(8)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    return form
+
+
+def _beside(field, *others):
+    row = QHBoxLayout()
+    row.setSpacing(12)
+    row.addWidget(field, 1)
+    for other in others:
+        row.addWidget(other)
+    return row
+
+
+def _ok_cancel(dialog, text):
+    """Return the dialog's buttons and its named primary action."""
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    primary = buttons.button(QDialogButtonBox.StandardButton.Ok)
+    primary.setText(text)
+    primary.setObjectName("primary")
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    return buttons, primary
+
+
+def _display(value):
+    return "NULL" if value is None or value == NULL else attribute_text(value)
+
+
+def _preview_detail(total):
+    return "First 10 of {:,} rows".format(total) if total > 10 else ""
 
 
 class FontPreviewDelegate(QStyledItemDelegate):
@@ -57,50 +99,44 @@ class SettingsDialog(QDialog):
         self.setModal(True)
         self.setFont(QFont(family, size))
         self.setStyleSheet(build_css(theme, family, size))
-        self.resize(440, 190)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(QLabel("Font"))
+        self.resize(440, 250)
+        layout = dialog_body(self)
+        form = _form()
         self.font_picker = QFontComboBox()
         self.font_picker.setCurrentFont(QFont(family))
         self.font_picker.setMinimumContentsLength(18)
         self.font_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        row.addWidget(self.font_picker, 1)
-        row.addWidget(QLabel("Size"))
         self.font_size_spin = QSpinBox()
+        self.font_size_spin.setAccessibleName("Text size")
         self.font_size_spin.setRange(8, 24)
         self.font_size_spin.setSuffix(" pt")
         self.font_size_spin.setValue(size)
         self.font_size_spin.setKeyboardTracking(False)
-        self.font_size_spin.setMinimumWidth(110)
+        self.font_size_spin.setMinimumWidth(90)
         self.font_size_spin.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)
-        row.addWidget(self.font_size_spin)
-        layout.addLayout(row)
+        form_row(form, "Font", _beside(self.font_picker, self.font_size_spin))
         self.preview = QLabel("Aa Bb Cc  0123456789")
-        self.preview.setMinimumHeight(32)
         self.preview.setWordWrap(True)
-        layout.addWidget(self.preview)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Theme"))
-        self.theme_picker = QComboBox()
+        form.addRow("", self.preview)
+        self.theme_picker = SegmentedControl("Theme")
         self.theme_picker.addItem("Light", "light")
         self.theme_picker.addItem("Dark", "dark")
         self.theme_picker.setCurrentIndex(self.theme_picker.findData(theme))
-        self.theme_picker.setMinimumWidth(115)
+        row = QHBoxLayout()
         row.addWidget(self.theme_picker)
+        row.addStretch(1)
+        form_row(form, "Theme", row)
         self.pin_cb = QCheckBox("Keep QuickTable on top")
         self.pin_cb.setChecked(pinned)
-        row.addSpacing(12)
-        row.addWidget(self.pin_cb)
-        row.addStretch(1)
-        layout.addLayout(row)
+        form.addRow("", self.pin_cb)
+        layout.addLayout(form)
+        layout.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.support_button = support_button(theme)
+        dialog_footer(self, buttons, left=self.support_button)
 
         self.font_delegate = FontPreviewDelegate(theme, size, self.font_picker)
         self.font_picker.setItemDelegate(self.font_delegate)
@@ -114,12 +150,13 @@ class SettingsDialog(QDialog):
                 selected_theme = self.theme_picker.currentData()
                 self.setStyleSheet(build_css(selected_theme, family, size))
                 self.preview.setStyleSheet(_fill(
-                    "font-family: @font; font-size: @font_size; color: @text;", selected_theme,
+                    "font-family: @font; font-size: @font_size; color: @text; background: @surface; "
+                    "border: 1px solid @border; border-radius: 5px; padding: 8px 12px;", selected_theme,
                     self.font_picker.currentFont().family(), self.font_size_spin.value()))
                 self.font_delegate.theme = selected_theme
                 self.font_delegate.point_size = self.font_size_spin.value()
                 style_combo_popup(self.font_picker, selected_theme, family, size)
-                style_combo_popup(self.theme_picker, selected_theme, family, size)
+                style_support_button(self.support_button, selected_theme)
                 self.font_picker.view().doItemsLayout()
                 self.font_picker.view().viewport().update()
             finally:
@@ -138,11 +175,12 @@ class AddFieldDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Add fields")
         self.setStyleSheet(parent.styleSheet())
-        layout = QVBoxLayout(self)
+        colors = THEMES[parent.theme]
+        layout = dialog_body(self)
         self.resize(640, 480)
         self.queued = []
-        group = QGroupBox("New field")
-        form = QGridLayout(group)
+        layout.addLayout(section_title("New field")[0])
+        form = _form()
         self.name = QLineEdit()
         self.name.setPlaceholderText("Field name")
         self.field_type = QComboBox()
@@ -155,58 +193,59 @@ class AddFieldDialog(QDialog):
         self.length.setSpecialValueText("Default")
         self.precision = QSpinBox()
         self.precision.setRange(0, 30)
-        form.addWidget(QLabel("Name"), 0, 0)
-        form.addWidget(self.name, 0, 1, 1, 3)
-        form.addWidget(QLabel("Type"), 1, 0)
-        form.addWidget(self.field_type, 1, 1, 1, 3)
-        form.addWidget(QLabel("Length"), 2, 0)
-        form.addWidget(self.length, 2, 1)
-        form.addWidget(QLabel("Decimal precision"), 2, 2)
-        form.addWidget(self.precision, 2, 3)
-        add = QPushButton("Add to fields list")
-        add.setObjectName("primary")
+        for spin in (self.length, self.precision):
+            spin.setMinimumWidth(96)
+        add = QPushButton("Add to list")
+        add.setIcon(toolbar_icon("plus", colors["text"]))
+        add.setToolTip("Queue this field and enter another one")
         add.clicked.connect(self.add_to_list)
-        form.addWidget(add, 3, 1, 1, 3)
-        layout.addWidget(group)
-        listing = QGroupBox("Fields list")
-        list_layout = QVBoxLayout(listing)
+        sizes = QHBoxLayout()
+        sizes.setSpacing(12)
+        sizes.addWidget(self.length)
+        sizes.addWidget(soft_label("Decimal precision"))
+        sizes.addWidget(self.precision)
+        sizes.addStretch(1)
+        sizes.addWidget(add)
+        form_row(form, "Name", self.name)
+        form_row(form, "Type", self.field_type)
+        form_row(form, "Length", sizes)
+        layout.addLayout(form)
+        divider = QFrame()
+        divider.setObjectName("divider")
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        heading, self.field_count = section_title("Fields list")
+        for label, icon, action in (("Move field up", "up", lambda: self.move_selected(-1)),
+                                    ("Move field down", "down", lambda: self.move_selected(1)),
+                                    ("Remove selected field", "trash", self.remove_selected)):
+            button = IconButton(label)
+            button.setIcon(toolbar_icon(icon, colors["text_soft"]))
+            button.setIconSize(QSize(16, 16))
+            button.clicked.connect(action)
+            heading.addWidget(button)
+        layout.addLayout(heading)
         self.fields_list = QTableWidget(0, 4)
         self.fields_list.setHorizontalHeaderLabels(["Name", "Type", "Length", "Precision"])
         self.fields_list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.fields_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.fields_list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.fields_list.setShowGrid(False)
         self.fields_list.verticalHeader().hide()
-        self.fields_list.horizontalHeader().setStretchLastSection(True)
-        list_row = QHBoxLayout()
-        list_row.addWidget(self.fields_list, 1)
-        order_buttons = QVBoxLayout()
-        up = QPushButton("↑")
-        up.setToolTip("Move field up")
-        up.clicked.connect(lambda: self.move_selected(-1))
-        down = QPushButton("↓")
-        down.setToolTip("Move field down")
-        down.clicked.connect(lambda: self.move_selected(1))
-        order_buttons.addWidget(up)
-        order_buttons.addWidget(down)
-        order_buttons.addStretch(1)
-        list_row.addLayout(order_buttons)
-        list_layout.addLayout(list_row)
-        remove = QPushButton("Remove selected field")
-        remove.clicked.connect(self.remove_selected)
-        list_layout.addWidget(remove, 0, Qt.AlignmentFlag.AlignRight)
-        layout.addWidget(listing, 1)
+        header = self.fields_list.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.fields_list, 1)
         self.field_type.currentIndexChanged.connect(self.update_type)
         self.update_type()
-        note = QLabel("Each field starts empty. Save edits to commit.")
-        note.setWordWrap(True)
-        footer = QHBoxLayout()
-        footer.addWidget(note, 1)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Add Fields")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        footer.addWidget(buttons)
-        layout.addLayout(footer)
+        self.update_count()
+        buttons, _primary = _ok_cancel(self, "Add Fields")
+        dialog_footer(self, buttons, soft_label("Each field starts empty. Save edits to commit.", wrap=True))
+
+    def update_count(self):
+        count = len(self.queued)
+        self.field_count.setText("{} field{}".format(count, "" if count == 1 else "s") if count else
+                                 "Empty. Add several fields at once, or just the one above.")
 
     def current_spec(self):
         return (self.name.text().strip(), self.field_type.currentData(),
@@ -227,6 +266,7 @@ class AddFieldDialog(QDialog):
         self.fields_list.insertRow(row)
         for col, text in enumerate((spec[0], self.field_type.currentText(), str(spec[2]) if spec[2] else "Default", str(spec[3]))):
             self.fields_list.setItem(row, col, QTableWidgetItem(text))
+        self.update_count()
         self.name.clear()
         self.name.setFocus()
 
@@ -235,6 +275,7 @@ class AddFieldDialog(QDialog):
         if row >= 0:
             self.queued.pop(row)
             self.fields_list.removeRow(row)
+            self.update_count()
 
     def move_selected(self, direction):
         row = self.fields_list.currentRow()
@@ -262,20 +303,18 @@ class DeleteFieldsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Delete fields")
         self.setStyleSheet(parent.styleSheet())
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Select fields to delete:"))
-        self.list = QListWidget()
+        self.resize(300, 340)
+        layout = dialog_body(self)
+        layout.addWidget(soft_label("Check the fields you want to delete.", wrap=True))
+        self.list = ClickableCheckList()
+        self.list.setItemDelegate(CheckListDelegate(self.list, parent.theme))
         for name in names:
             item = QListWidgetItem(name, self.list)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
-        layout.addWidget(self.list)
-        layout.addWidget(QLabel("Check the fields you want to delete."))
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Continue")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addWidget(self.list, 1)
+        buttons, _primary = _ok_cancel(self, "Continue")
+        dialog_footer(self, buttons)
 
     def selected_names(self):
         return [self.list.item(i).text() for i in range(self.list.count())
@@ -301,33 +340,26 @@ class BulkEditDialog(QDialog):
             iterator.close()
         self.value = None
         self.original_values = {}
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Change {} selected row(s) on this page".format(len(fids))))
-        form = QFormLayout()
+        layout = dialog_body(self)
+        layout.addLayout(section_title("{:,} selected row{}".format(len(fids), "" if len(fids) == 1 else "s"),
+                                       "on this page")[0])
+        form = _form()
         self.field = QComboBox()
         self.field.addItems(field_names)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Enter a value; text spaces are preserved")
+        self.input.setPlaceholderText("Enter a value")
+        self.input.setToolTip("Spaces at the start and end of text are kept")
         self.set_null = QCheckBox("Set NULL")
         self.set_null.toggled.connect(lambda checked: self.input.setEnabled(not checked))
-        form.addRow("Column", self.field)
-        form.addRow("New value", self.input)
-        form.addRow(self.set_null)
+        form_row(form, "Column", self.field)
+        form_row(form, "New value", _beside(self.input, self.set_null))
         layout.addLayout(form)
-        layout.addWidget(QLabel("Preview (first 10 rows)"))
-        self.preview = QPlainTextEdit()
-        self.preview.setReadOnly(True)
-        dark_palette(self.preview, parent.theme)
-        layout.addWidget(self.preview)
-        self.hint = QLabel("Changes are undoable and remain unsaved until Save edits.")
-        self.hint.setWordWrap(True)
-        layout.addWidget(self.hint)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self.apply_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.apply_button.setText("Apply changes")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addLayout(section_title("Preview", _preview_detail(len(fids)))[0])
+        self.preview = ChangesTable(["Feature", "Before", "After"], parent.theme)
+        layout.addWidget(self.preview, 1)
+        self.hint = soft_label(UNDO_HINT, wrap=True)
+        buttons, self.apply_button = _ok_cancel(self, "Apply changes")
+        dialog_footer(self, buttons, self.hint)
         self.field.currentIndexChanged.connect(self.update_preview)
         self.input.textChanged.connect(self.update_preview)
         self.set_null.toggled.connect(self.update_preview)
@@ -344,19 +376,13 @@ class BulkEditDialog(QDialog):
             self.value = value
             self.original_values = {fid: self.features[fid][index] for fid in self.fids}
 
-            def display(item_value):
-                return "NULL" if item_value is None or item_value == NULL else attribute_text(item_value)
-
-            lines = ["{}: {} → {}".format(fid, display(self.original_values[fid]), display(value))
-                     for fid in self.fids[:10]]
-            if len(self.fids) > 10:
-                lines.append("… and {} more".format(len(self.fids) - 10))
-            self.preview.setPlainText("\n".join(lines))
-            self.hint.setText("Changes are undoable and remain unsaved until Save edits.")
+            self.preview.set_rows([(fid, _display(self.original_values[fid]), _display(value))
+                                   for fid in self.fids[:10]])
+            set_hint(self.hint, UNDO_HINT)
             self.apply_button.setEnabled(True)
         except (ValueError, OverflowError) as exc:
-            self.preview.clear()
-            self.hint.setText("Invalid value: {}".format(exc))
+            self.preview.clear_rows()
+            set_hint(self.hint, "Invalid value: {}".format(exc), error=True)
             self.apply_button.setEnabled(False)
 
 
@@ -372,8 +398,8 @@ class FindReplaceDialog(QDialog):
         self.task = None
         self.suggestion_task = None
         self.preview_result = None
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
+        layout = dialog_body(self)
+        form = _form()
         self.find = QLineEdit()
         self.find.setToolTip("Suggestions come from up to 2,000 features in the selected scope.")
         self.suggestion_model = QStringListModel(self)
@@ -392,28 +418,32 @@ class FindReplaceDialog(QDialog):
         if parent.selected_fids():
             self.scope.addItem("Selected rows", "selected")
         self.case = QCheckBox("Match case")
-        form.addRow("Find", self.find)
-        form.addRow("Replace with", self.replacement)
-        form.addRow("Columns", self.field)
-        form.addRow("Search in", self.scope)
-        form.addRow(self.case)
+        form_row(form, "Find", self.find)
+        form_row(form, "Replace with", self.replacement)
+        form_row(form, "Columns", self.field)
+        form_row(form, "Search in", _beside(self.scope, self.case))
         layout.addLayout(form)
-        self.preview_button = QPushButton("Preview")
+        heading, self.preview_detail = section_title("Preview")
+        self.preview_button = QPushButton("Refresh")
+        self.preview_button.setObjectName("quiet")
+        self.preview_button.setAutoDefault(False)
+        self.preview_button.setToolTip("Find the matches again")
+        colors = THEMES[parent.theme]
+        self.preview_button.setIcon(toolbar_icon("refresh", colors["text_soft"], colors["dis_text"]))
         self.preview_button.clicked.connect(self.start_preview)
-        layout.addWidget(self.preview_button)
-        self.preview = QPlainTextEdit()
-        self.preview.setReadOnly(True)
-        self.preview.setPlaceholderText("Preview matches before applying changes.")
-        layout.addWidget(self.preview)
-        self.notice = QLabel("Changes are undoable until saved.")
-        self.notice.setWordWrap(True)
-        layout.addWidget(self.notice)
+        heading.addWidget(self.preview_button)
+        layout.addLayout(heading)
+        self.preview = ChangesTable(["Feature", "Column", "Before", "After"], parent.theme,
+                                    "Matches appear here before anything changes.")
+        layout.addWidget(self.preview, 1)
+        self.notice = soft_label(UNDO_HINT, wrap=True)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.apply_button = buttons.addButton("Replace all", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.apply_button.setObjectName("primary")
         self.apply_button.setEnabled(False)
         self.apply_button.clicked.connect(self.apply_preview)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        dialog_footer(self, buttons, self.notice)
         self.preview_timer = QTimer(self)
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(350)
@@ -499,7 +529,8 @@ class FindReplaceDialog(QDialog):
         self.preview_result = None
         self.apply_button.setEnabled(False)
         self.preview_button.setEnabled(True)
-        self.preview.clear()
+        self.preview_detail.clear()
+        self.preview.clear_rows()
 
     def reject(self):
         self.invalidate_preview()
@@ -551,18 +582,14 @@ class FindReplaceDialog(QDialog):
             if not changes:
                 self.notice.setText("No matching values found.")
                 return
-            lines = []
-            for fid, values in changes.items():
-                for column, value in values.items():
-                    lines.append("{} · {}: {} → {}".format(fid, column_names.get(column, str(column)),
-                                 str(originals[fid][column])[:100], str(value)[:100]))
-                    if len(lines) >= 20:
-                        break
-                if len(lines) >= 20:
-                    break
-            self.preview.setPlainText("\n".join(lines))
-            count = sum(len(values) for values in changes.values())
-            self.notice.setText("{} cell(s) in {} feature(s) will change. Showing up to 20.".format(count, len(changes)))
+            rows = [(fid, column_names.get(column, str(column)), str(originals[fid][column])[:100], str(value)[:100])
+                    for fid, values in changes.items() for column, value in values.items()]
+            count = len(rows)
+            self.preview.set_rows(rows[:20])
+            self.preview_detail.setText("{:,} cell{} in {:,} feature{} will change{}".format(
+                count, "" if count == 1 else "s", len(changes), "" if len(changes) == 1 else "s",
+                ". Showing 20." if count > 20 else ""))
+            self.notice.setText(UNDO_HINT)
             self.preview_result = (originals, changes, names, scope, version, selected)
             self.apply_button.setEnabled(True)
 
@@ -607,10 +634,9 @@ class AutofillDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Autofill")
         self.setStyleSheet(parent.styleSheet())
-        self.resize(420, 260)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Values follow the current table order."))
-        form = QFormLayout()
+        self.resize(420, 330)
+        layout = dialog_body(self)
+        form = _form()
         self.scope = QComboBox()
         self.scope.addItem("Selected rows on this page ({})".format(selected_count), "selected")
         self.scope.addItem("Entire column on this page ({})".format(page_count), "page")
@@ -630,21 +656,17 @@ class AutofillDialog(QDialog):
         self.values.setPalette(palette)
         self.step = QLineEdit("1")
         self.step.setPlaceholderText("e.g. 1")
-        self.step_label = QLabel("Step")
-        form.addRow("Column", self.field)
-        form.addRow("Fill", self.scope)
-        form.addRow("Pattern", self.mode)
-        form.addRow("Value(s)", self.values)
-        form.addRow(self.step_label, self.step)
+        form_row(form, "Column", self.field)
+        form_row(form, "Fill", self.scope)
+        form_row(form, "Pattern", self.mode)
+        self.values_label = form_row(form, "Value", self.values)
+        self.step_label = form_row(form, "Step", self.step)
         layout.addLayout(form)
-        self.hint = QLabel()
-        self.hint.setWordWrap(True)
+        self.hint = soft_label(wrap=True)
         layout.addWidget(self.hint)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Preview…")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addStretch(1)
+        buttons, _primary = _ok_cancel(self, "Preview…")
+        dialog_footer(self, buttons)
         self.mode.currentIndexChanged.connect(self.update_mode)
         self.update_mode()
 
@@ -652,15 +674,20 @@ class AutofillDialog(QDialog):
         mode = self.mode.currentData()
         self.values.ensurePolished()
         lines = 2 if mode == "repeat" else 1
-        self.values.setFixedHeight(max(72 if mode == "repeat" else 40,
+        self.values.setFixedHeight(max(72 if mode == "repeat" else 32,
                                        lines * self.values.fontMetrics().lineSpacing() + 20))
+        self.values_label.setText({"sequence": "Start at", "repeat": "Values"}.get(mode, "Value"))
         self.step.setVisible(mode == "sequence")
         self.step_label.setVisible(mode == "sequence")
         self.values.setEnabled(mode != "null")
-        self.hint.setText({"null": "Set every target value to NULL.",
-                           "same": "Enter one value. Empty text and spaces are preserved.",
-                           "sequence": "Enter the starting number and step; numeric fields only.",
-                           "repeat": "Enter one value per line. Values repeat in order."}[mode])
+        self.hint.setText("Values follow the current table order. " + {
+            "null": "Every target value becomes NULL.",
+            "same": "Empty text and spaces are kept.",
+            "sequence": "Number sequences work on numeric fields only.",
+            "repeat": "Enter one value per line; they repeat in order."}[mode])
+        self.layout().activate()
+        if self.height() < self.sizeHint().height():
+            self.resize(self.width(), self.sizeHint().height())
         self.values.setPlaceholderText({"null": "", "same": "e.g. Residential", "sequence": "e.g. 1",
                                         "repeat": "e.g. Residential\nCommercial"}[mode])
 
@@ -676,8 +703,8 @@ class CalculateDialog(QDialog):
         self.layer = layer
         self.scope_fids = scope_fids
         self.preview_originals = {}
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
+        layout = dialog_body(self)
+        form = _form()
         self.field = QComboBox()
         self.field.addItems(field_names)
         self.scope = QComboBox()
@@ -686,38 +713,30 @@ class CalculateDialog(QDialog):
         self.scope.addItem("Current page ({})".format(len(scope_fids.get("page") or ())), "page")
         if scope_fids.get("filtered"):
             self.scope.addItem("All filtered results ({})".format(len(scope_fids["filtered"])), "filtered")
-        insert_row = QHBoxLayout()
         self.insert_field = QComboBox()
         self.insert_field.addItems(layer.fields().names())
         self.insert_button = QPushButton("Insert field")
         self.insert_button.setAutoDefault(False)
         self.insert_button.clicked.connect(self.insert_selected_field)
-        insert_row.addWidget(self.insert_field, 1)
-        insert_row.addWidget(self.insert_button)
         self.expression = QPlainTextEdit()
+        self.expression.setObjectName("expression")
         self.expression.setFixedHeight(72)
         self.expression.setPlaceholderText('e.g. upper("name") or "value" * 2')
         dark_palette(self.expression, parent.theme)
-        form.addRow("Target column", self.field)
-        form.addRow("Scope", self.scope)
-        form.addRow("Fields", insert_row)
-        form.addRow("Expression", self.expression)
+        form_row(form, "Target column", self.field)
+        form_row(form, "Scope", self.scope)
+        form_row(form, "Fields", _beside(self.insert_field, self.insert_button))
+        form_row(form, "Expression", self.expression)
         layout.addLayout(form)
-        layout.addWidget(QLabel("Preview (first 10 rows)"))
-        self.preview = QPlainTextEdit()
-        self.preview.setReadOnly(True)
-        dark_palette(self.preview, parent.theme)
+        heading, self.preview_detail = section_title("Preview")
+        layout.addLayout(heading)
+        self.preview = ChangesTable(["Feature", "Before", "After"], parent.theme,
+                                    "Enter a QGIS expression to preview changes.")
         layout.addWidget(self.preview, 1)
-        self.hint = QLabel("Enter a QGIS expression to preview changes.")
-        self.hint.setWordWrap(True)
-        layout.addWidget(self.hint)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self.apply_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.apply_button.setText("Apply")
+        self.hint = soft_label(UNDO_HINT, wrap=True)
+        buttons, self.apply_button = _ok_cancel(self, "Apply")
         self.apply_button.setEnabled(False)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        dialog_footer(self, buttons, self.hint)
         self.preview_timer = QTimer(self)
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(200)
@@ -741,34 +760,29 @@ class CalculateDialog(QDialog):
         self.preview_originals = {}
         text = self.expression.toPlainText().strip()
         if not text:
-            self.preview.clear()
-            self.hint.setText("Enter a QGIS expression to preview changes.")
+            self.preview.clear_rows()
+            self.preview_detail.clear()
+            set_hint(self.hint, UNDO_HINT)
             self.apply_button.setEnabled(False)
             return
         index = self.layer.fields().indexFromName(self.field.currentText())
         fids = list((self.scope_fids.get(self.scope.currentData()) or ())[:10])
         total = len(self.scope_fids.get(self.scope.currentData()) or ())
         if index < 0 or not fids:
-            self.preview.clear()
-            self.hint.setText("No target rows or field available.")
+            self.preview.clear_rows()
+            set_hint(self.hint, "No target rows or field available.", error=True)
             self.apply_button.setEnabled(False)
             return
         try:
             features, values = evaluate_expression_values(self.layer, index, text, fids)
         except (ValueError, OverflowError) as exc:
-            self.preview.clear()
-            self.hint.setText("Expression error: {}".format(exc))
+            self.preview.clear_rows()
+            set_hint(self.hint, "Expression error: {}".format(exc), error=True)
             self.apply_button.setEnabled(False)
             return
         self.preview_originals = {fid: features[fid][index] for fid in fids}
 
-        def display(item_value):
-            return "NULL" if item_value is None or item_value == NULL else attribute_text(item_value)
-
-        lines = ["{}: {} → {}".format(fid, display(self.preview_originals[fid]), display(values[fid]))
-                 for fid in fids]
-        if total > len(fids):
-            lines.append("… and {} more".format(total - len(fids)))
-        self.preview.setPlainText("\n".join(lines))
-        self.hint.setText("Changes are undoable and remain unsaved until Save edits.")
+        self.preview.set_rows([(fid, _display(self.preview_originals[fid]), _display(values[fid])) for fid in fids])
+        self.preview_detail.setText(_preview_detail(total))
+        set_hint(self.hint, UNDO_HINT)
         self.apply_button.setEnabled(True)

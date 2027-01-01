@@ -517,7 +517,7 @@ class PriorityChecks:
         self.assertGreater(panel.outside_band.numberOfVertices(), 0)
         self.assertEqual(panel.nearby_band.numberOfVertices(), 0)
         self.assertTrue(panel.outside_label.isVisibleTo(panel))
-        self.assertIn('1 outside table', panel.message.text())
+        self.assertEqual('Outside (1)', panel.outside_label.text())
         offscreen_point = panel.canvas.getCoordinateTransform().transform(1.5, 0.5)
         QTest.mouseClick(panel.canvas.viewport(), Qt.MouseButton.LeftButton,
                          pos=QPoint(round(offscreen_point.x()), round(offscreen_point.y())))
@@ -598,8 +598,8 @@ class PriorityChecks:
         self.assertTrue(panel.nearby_limited)
         self.assertEqual(panel.nearby_count, 100)
         self.assertEqual(len(dialog.nearby_match_ids), 100)
-        self.assertIn('100+ touching feature(s) found.', panel.message.text())
-        self.assertIn('Map preview is limited; the table is unchanged.', panel.message.text())
+        self.assertEqual('100+ touching', panel.message.text())
+        self.assertFalse(panel.limit_note.isHidden())
 
     def test_preview_autofits_when_recentered_extent_misses_selected_multipolygon(self):
         from qgis.core import QgsApplication, QgsFeature, QgsGeometry, QgsProject, QgsVectorLayer
@@ -630,7 +630,7 @@ class PriorityChecks:
         panel = self.wait_for_lot_preview(dialog, [ids['islands']], [])
         QgsApplication.processEvents()
         self.assertGreater(panel.canvas.extent().width(), 0.5)
-        self.assertIn('No touching features found.', panel.message.text())
+        self.assertEqual('None touching', panel.message.text())
 
     def test_collect_nearby_geographic_spatial_prefilter(self):
         from qgis.core import (QgsFeature, QgsGeometry, QgsPointXY,
@@ -1550,8 +1550,8 @@ class PriorityChecks:
         self.addCleanup(bulk.deleteLater)
         bulk.input.setText('2026-11-07')
         bulk.update_preview()
-        self.assertIn('2026-11-06 → 2026-11-07', bulk.preview.toPlainText())
-        self.assertNotIn('QDate(', bulk.preview.toPlainText())
+        self.assertIn('2026-11-06 → 2026-11-07', bulk.preview.summary())
+        self.assertNotIn('QDate(', bulk.preview.summary())
 
         messages = []
         def accept_autofill(options):
@@ -1932,7 +1932,7 @@ class PriorityChecks:
             self.assertEqual(editor.expression.toPlainText(), 'upper("name")')
             editor.update_preview()
             self.assertTrue(editor.apply_button.isEnabled(), editor.hint.text())
-            self.assertIn('alpha → ALPHA', editor.preview.toPlainText())
+            self.assertIn('alpha → ALPHA', editor.preview.summary())
             return QDialog.DialogCode.Accepted
 
         with patch.object(self.plugin.CalculateDialog, 'exec', accept_upper):

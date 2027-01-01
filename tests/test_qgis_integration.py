@@ -249,7 +249,7 @@ class QgisIntegrationTests(PriorityChecks, ProviderChecks, unittest.TestCase):
         self.assertTrue(editor.apply_button.isEnabled(), editor.notice.text())
         model = editor.find.completer().model()
         self.assertIn('1', [model.index(i, 0).data() for i in range(model.rowCount())])
-        self.assertIn('changed', editor.preview.toPlainText())
+        self.assertIn('changed', editor.preview.summary())
 
     def test_find_suggestions_respect_scope_columns_and_cancellation(self):
         layer = QgsVectorLayer('None?field=first:string&field=second:string', 'suggestions', 'memory')
@@ -1424,7 +1424,7 @@ class QgisIntegrationTests(PriorityChecks, ProviderChecks, unittest.TestCase):
         text = result["summaries"][0]
         self.assertEqual(text[:2], [4, 1])
         self.assertEqual(text[6]["distinct"], 3)
-        self.assertEqual(text[6]["top"], [("A", 2), ("B", 1)])
+        self.assertEqual(text[6]["top"], [("A", 2), ("B", 1), ("C", 1)])
         numeric = result["summaries"][1]
         self.assertEqual(numeric[6]["distinct"], 4)
         self.assertEqual(sum(numeric[6]["histogram"]), 4)
@@ -1611,7 +1611,7 @@ class QgisIntegrationTests(PriorityChecks, ProviderChecks, unittest.TestCase):
         def apply_dialog(editor):
             editor.field.setCurrentText("name")
             editor.input.setText("updated")
-            self.assertIn("0 → updated", editor.preview.toPlainText())
+            self.assertIn("0 → updated", editor.preview.summary())
             self.assertTrue(editor.apply_button.isEnabled())
             return self.plugin.QDialog.Accepted
         with patch.object(self.plugin.BulkEditDialog, "exec", apply_dialog):
@@ -1638,7 +1638,7 @@ class QgisIntegrationTests(PriorityChecks, ProviderChecks, unittest.TestCase):
         editor.input.clear()
         self.assertEqual(editor.value, "")
         editor.set_null.setChecked(True)
-        self.assertIn("NULL", editor.preview.toPlainText())
+        self.assertIn("NULL", editor.preview.summary())
         editor.reject()
         self.assertEqual(layer.getFeature(fid)["name"], "0")
 
@@ -1861,8 +1861,8 @@ class QgisIntegrationTests(PriorityChecks, ProviderChecks, unittest.TestCase):
         dialog.set_column_wrap("longer_field_name", True)
         dialog.table.setColumnWidth(1, 550)
         dialog.fit_column_widths_to_names()
-        expected = [max(90, dialog.table.horizontalHeader().minimumSectionSize(),
-                        dialog.table.horizontalHeader().fontMetrics().horizontalAdvance(name) + 36)
+        header = dialog.table.horizontalHeader()
+        expected = [max(90, header.minimumSectionSize(), header.width_for_name(name))
                     for name in dialog.fields]
         self.assertEqual([dialog.table.columnWidth(i) for i in range(2)], expected)
         self.assertEqual([dialog.saved_column_widths(key)[name] for name in dialog.fields], expected)
@@ -2529,6 +2529,128 @@ class QgisIntegrationTests(PriorityChecks, ProviderChecks, unittest.TestCase):
                 painter.end()
             self.assertEqual(settings.font_delegate.preview_font(index).family(), index.data(Qt.ItemDataRole.DisplayRole))
             self.assertGreater(settings.font_delegate.sizeHint(option, index).height(), 0)
+
+    def test_settings_support_button_opens_link_without_closing(self):
+        widgets = sys.modules[self.plugin.IconButton.__module__]
+        parent = self.create_dialog(self.make_layer(1))
+        settings = self.plugin.SettingsDialog(parent, parent.font_family, parent.font_size, parent.theme, parent.pinned)
+        self.addCleanup(settings.deleteLater)
+        settings.show()
+        with patch.object(widgets, "QDesktopServices") as services:
+            settings.support_button.click()
+        services.openUrl.assert_called_once()
+        self.assertEqual(services.openUrl.call_args.args[0].toString(), "https://buymeacoffee.com/ivxnzzz")
+        self.assertTrue(settings.isVisible())
+        self.assertFalse(settings.support_button.autoDefault())
+        settings.close()
+
+    def test_main_window_support_button_opens_link_and_enter_never_presses_toolbar(self):
+        from qgis.PyQt.QtTest import QTest
+        from qgis.PyQt.QtWidgets import QPushButton
+        widgets = sys.modules[self.plugin.IconButton.__module__]
+        dialog = self.create_dialog(self.make_layer(2))
+        dialog.show()
+        with patch.object(widgets, "QDesktopServices") as services:
+            dialog.edit.setFocus()
+            QTest.keyClick(dialog.edit, Qt.Key.Key_Return)
+            services.openUrl.assert_not_called()
+            dialog.support_button.click()
+        services.openUrl.assert_called_once()
+        self.assertFalse([b.text() for b in dialog.findChildren(QPushButton) if b.autoDefault()])
+
+    def test_edit_bar_is_shown_only_while_editing_with_tools_visible(self):
+        dialog = self.create_dialog(self.make_layer(2))
+        dialog.show()
+        dialog.btn_toolbar.setChecked(True)
+        self.assertFalse(dialog.edit_tools.isVisible())
+        dialog.edit_cb.click()
+        self.assertTrue(dialog.edit_tools.isVisible())
+        self.assertEqual(dialog.table_area.property("editing"), "true")
+        dialog.btn_toolbar.click()
+        self.assertFalse(dialog.edit_tools.isVisible())
+        dialog.btn_toolbar.click()
+        self.assertTrue(dialog.edit_tools.isVisible())
+        dialog.edit_cb.click()
+        self.assertFalse(dialog.edit_tools.isVisible())
+
+    def test_empty_results_offer_clear_filters(self):
+        dialog = self.create_dialog(self.make_layer(3))
+        dialog.show()
+        self.assertFalse(dialog.btn_clear_filters.isEnabled())
+        self.assertFalse(dialog.empty_state.isVisible())
+        dialog.edit.setText("nothing matches this")
+        self.assertTrue(dialog.btn_clear_filters.isEnabled())
+        dialog.run_search()
+        self.wait_for_results(dialog)
+        self.assertTrue(dialog.empty_state.isVisible())
+        dialog.empty_state.button.click()
+        self.wait_for_results(dialog)
+        self.assertFalse(dialog.empty_state.isVisible())
+        self.assertEqual(dialog.table.rowCount(), 3)
+        self.assertFalse(dialog.btn_clear_filters.isEnabled())
+
+    def test_default_window_width_fits_and_long_status_does_not_widen_it(self):
+        dialog = self.create_dialog(self.make_layer(3))
+        dialog.font_family, dialog.font_size = "Segoe UI", 9
+        dialog.apply_theme()
+        dialog.show()
+        dialog.edit_cb.setChecked(True)
+        dialog.select_all()
+        QgsApplication.processEvents()
+        width = dialog.minimumSizeHint().width()
+        self.assertLessEqual(width, 1040)
+        dialog.status.setText("A long message. " * 60)
+        QgsApplication.processEvents()
+        self.assertEqual(dialog.minimumSizeHint().width(), width)
+
+    def test_unchecked_filter_values_store_a_state_so_their_boxes_are_drawn(self):
+        dialog = self.create_dialog(self.make_layer(3))
+        dialog.open_field_filter("name")
+        row = dialog.filter_rows[0]
+        row.value.addItem("extra")
+        row.choices.refresh_choices()
+        items = row.choices.items
+        self.assertIn("extra", items)
+        self.assertTrue(all(item.data(Qt.ItemDataRole.CheckStateRole) is not None for item in items.values()))
+        short = row.choices.list.height()
+        row.value.addItems(["more %d" % i for i in range(20)])
+        row.choices.refresh_choices()
+        self.assertGreater(row.choices.list.height(), short)
+        self.assertLessEqual(row.choices.list.height(), 260)
+        row.widget.hide()
+
+    def test_numbers_align_right_and_edited_cells_are_marked(self):
+        from qgis.PyQt.QtWidgets import QStyleOptionViewItem
+        edited_role = sys.modules[self.plugin.FilterHeader.__module__].EDITED_ROLE
+        layer = QgsVectorLayer("None?field=label:string&field=amount:double", "aligned", "memory")
+        feature = QgsFeature(layer.fields())
+        feature.setAttributes(["A", 1.5])
+        layer.dataProvider().addFeatures([feature])
+        dialog = self.create_dialog(layer)
+        for column, expected in ((0, Qt.AlignmentFlag.AlignLeft), (1, Qt.AlignmentFlag.AlignRight)):
+            option = QStyleOptionViewItem()
+            dialog.table.itemDelegateForColumn(column).initStyleOption(option, dialog.table.model().index(0, column))
+            self.assertTrue(option.displayAlignment & expected)
+        dialog.edit_cb.setChecked(True)
+        dialog.table.item(0, 0).setText("B")
+        self.assertTrue(dialog.table.item(0, 0).data(edited_role))
+        self.assertFalse(dialog.table.item(0, 1).data(edited_role))
+        layer.undoStack().undo()
+        dialog.soft_refresh()
+        self.wait_for_results(dialog)
+        self.assertFalse(dialog.table.item(0, 0).data(edited_role))
+
+    def test_date_statistics_report_first_and_last_dates(self):
+        layer = QgsVectorLayer("None?field=day:date&field=name:string", "date range", "memory")
+        for day in (QDate(2025, 5, 1), QDate(2024, 2, 3), None):
+            feature = QgsFeature(layer.fields())
+            feature.setAttributes([day, "a"])
+            layer.dataProvider().addFeatures([feature])
+        task = SimpleNamespace(isCanceled=lambda: False)
+        result = self.plugin.collect_column_statistics(
+            task, QgsVectorLayerFeatureSource(layer), [(0, False), (1, False)], [f.id() for f in layer.getFeatures()])
+        self.assertEqual(result["summaries"][0][6]["range"], ("2024-02-03", "2025-05-01"))
+        self.assertNotIn("range", result["summaries"][1][6])
 
     def test_size_arrows_are_visible_and_clickable_in_both_themes(self):
         from qgis.PyQt.QtTest import QTest

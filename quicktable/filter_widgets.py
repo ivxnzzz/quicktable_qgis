@@ -3,10 +3,12 @@
 from qgis.PyQt.QtCore import Qt, QTimer, QPoint, pyqtSignal
 from qgis.PyQt.QtWidgets import (QApplication, QComboBox, QCompleter, QFrame,
                                  QVBoxLayout, QHBoxLayout, QLineEdit,
-                                 QListWidget, QListWidgetItem, QPushButton, QLabel)
+                                 QListWidget, QListWidgetItem, QPushButton)
 from qgis.core import QgsExpression
 
 from .filter_logic import comparison_value
+from .themes import THEMES, toolbar_icon
+from .widgets import CheckListDelegate, soft_label
 
 ALL_VALUES = "(all)"
 
@@ -117,23 +119,36 @@ class ValuePopup(QFrame):
         self.setObjectName("valuePopup")
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
         self.combo = combo
+        self.embedded = embedded
         self.items = {}
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        margin = 0 if embedded else 10
+        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setSpacing(10)
         self.search = QLineEdit()
+        self.search.setObjectName("iconSearch")
         self.search.setPlaceholderText("Find a value")
+        self.search_icon = self.search.addAction(toolbar_icon("search", THEMES["light"]["muted"]),
+                                                 QLineEdit.ActionPosition.LeadingPosition)
         layout.addWidget(self.search)
         self.list = ClickableCheckList()
         self.list.setObjectName("checkValues")
+        self.list_delegate = CheckListDelegate(self.list, "light")
+        self.list.setItemDelegate(self.list_delegate)
         layout.addWidget(self.list)
-        self.count = QLabel()
+        self.count = soft_label()
         layout.addWidget(self.count)
-        self.error = QLabel()
-        self.error.setWordWrap(True)
+        self.error = soft_label(wrap=True)
+        self.error.setProperty("error", True)
+        self.error.hide()
         layout.addWidget(self.error)
         buttons = QHBoxLayout()
         self.use_typed = QPushButton("Use typed value")
+        self.use_typed.setAutoDefault(False)
+        self.use_typed.hide()
         self.done_button = QPushButton("Done")
+        self.done_button.setObjectName("primary")
+        self.done_button.setAutoDefault(False)
         buttons.addWidget(self.use_typed)
         buttons.addStretch(1)
         buttons.addWidget(self.done_button)
@@ -147,6 +162,16 @@ class ValuePopup(QFrame):
         self.refresh_timer.setSingleShot(True)
         self.refresh_timer.timeout.connect(self.refresh_choices)
         combo.model().rowsInserted.connect(self.schedule_refresh)
+
+    def set_theme(self, theme):
+        self.list_delegate.theme = theme
+        self.search_icon.setIcon(toolbar_icon("search", THEMES[theme]["muted"]))
+
+    def show_count(self):
+        checked = len(self.combo.selected_values)
+        self.count.setText("{} checked. {}".format(
+            checked, "Matches any of them." if checked > 1 else "Showing all values." if not checked else
+            "Matches this value."))
 
     def schedule_refresh(self, *args):
         if self.isVisible():
@@ -174,6 +199,8 @@ class ValuePopup(QFrame):
                     item = QListWidgetItem(text, self.list)
                     item.setData(Qt.ItemDataRole.UserRole, value)
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    # A new item only reports "unchecked"; its empty box is drawn once the state is stored.
+                    item.setCheckState(Qt.CheckState.Unchecked)
                     self.items[value] = item
             for value, item in self.items.items():
                 checked = not selected_set if value is None else value in selected_set
@@ -184,7 +211,25 @@ class ValuePopup(QFrame):
             self.list.setUpdatesEnabled(True)
             self.list.blockSignals(blocked)
         self.filter_items()
-        self.count.setText("{} checked — matches any (OR)".format(len(self.combo.selected_values)))
+        self.show_count()
+        if self.embedded:
+            self.fit_list()
+
+    def fit_list(self):
+        """Show short lists whole; long ones scroll. Values can arrive after the popup opens."""
+        window = self.window()
+        screen = QApplication.screenAt(window.pos()) or QApplication.primaryScreen()
+        available = screen.availableGeometry()
+        content = self.list.count() * max(26, self.list.sizeHintForRow(0)) + 10
+        height = max(100, min(content, 260, available.height() - 260))
+        if height == self.list.height() and height == self.list.maximumHeight():
+            return
+        self.list.setFixedHeight(height)
+        if window.isVisible() and self.isVisible():
+            window.layout().activate()
+            window.resize(window.width(), min(window.sizeHint().height(), available.height() - 16))
+            if window.geometry().bottom() > available.bottom() - 8:
+                window.move(window.x(), max(available.top() + 8, available.bottom() - window.height() - 8))
 
     def filter_items(self, *args):
         search_text = self.search.text()
@@ -217,7 +262,7 @@ class ValuePopup(QFrame):
                         choice.setCheckState(Qt.CheckState.Unchecked)
         finally:
             self.list.blockSignals(blocked)
-        self.count.setText("{} checked — matches any (OR)".format(len(self.combo.selected_values)))
+        self.show_count()
 
     def add_typed_value(self):
         text = self.search.text()
@@ -227,8 +272,9 @@ class ValuePopup(QFrame):
             comparison_value(text, self.combo.value_kind, QgsExpression.quotedString)
         except ValueError as e:
             self.error.setText(str(e))
+            self.error.show()
             return
-        self.error.clear()
+        self.error.hide()
         self.combo.set_selected_values(self.combo.selected_values + [text])
         self.search.clear()
         self.refresh_choices()
@@ -238,10 +284,10 @@ class ValuePopup(QFrame):
         self.setFont(owner.font())
         background = getattr(self.combo, "popup_background", "#ffffff")
         border = getattr(self.combo, "popup_border", "#dedcd1")
-        self.setStyleSheet(owner.styleSheet() + "\nQFrame#valuePopup { background: " + background + "; border: 1px solid " + border + "; }"
-                          + "\nQListWidget#checkValues::item { min-height: 22px; padding: 2px 4px; }")
+        self.setStyleSheet(owner.styleSheet() + "\nQFrame#valuePopup { background: " + background + "; border: 1px solid " + border + "; }")
+        self.set_theme(getattr(owner, "theme", "light"))
         self.search.clear()
-        self.error.clear()
+        self.error.hide()
         self.refresh_choices()
         position = self.combo.mapToGlobal(QPoint(0, self.combo.height()))
         screen = QApplication.screenAt(position) or QApplication.primaryScreen()

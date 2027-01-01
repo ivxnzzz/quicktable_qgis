@@ -3,13 +3,14 @@
 from qgis.PyQt.QtCore import Qt, QRectF
 from qgis.PyQt.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from qgis.PyQt.QtWidgets import (QApplication, QComboBox, QFrame,
-                                 QHBoxLayout, QLabel, QPushButton, QVBoxLayout)
+                                 QHBoxLayout, QLabel, QVBoxLayout)
 from qgis.core import QgsFeatureRequest, QgsGeometry, QgsPointXY, QgsRectangle
 from qgis.gui import QgsMapCanvas, QgsMapCanvasItem, QgsMapToolPan, QgsRubberBand
 
 from .editing import attribute_text
 from .tasks import preview_label_angle, preview_label_placement
-from .themes import THEMES
+from .themes import THEMES, toolbar_icon
+from .widgets import ElidedLabel, IconButton, finish_buttons, icon_size
 
 
 def _decode_snapshot_geometries(snapshot):
@@ -121,6 +122,26 @@ class PreviewLabel(QgsMapCanvasItem):
         painter.fillPath(self.text_path, QColor(fill))
 
 
+def _preview_header(owner):
+    """Build the title row shared by the empty and loaded panels."""
+    header = QFrame()
+    header.setObjectName('previewHeader')
+    row = QHBoxLayout(header)
+    row.setContentsMargins(12, 5, 6, 5)
+    heading = QLabel('Features Preview')
+    heading.setObjectName('previewTitle')
+    row.addWidget(heading, 1)
+    close = IconButton('Close', 'Hide Features Preview')
+    close.clicked.connect(owner.hide_nearby_preview)
+    row.addWidget(close)
+    return header, close
+
+
+def _style_close_button(button, theme):
+    button.setIcon(toolbar_icon('close', THEMES[theme]['text_soft']))
+    button.setIconSize(icon_size(button.font()))
+
+
 class EmptyPreviewPanel(QFrame):
     """Show a helpful prompt when the layer has no selection."""
 
@@ -130,23 +151,28 @@ class EmptyPreviewPanel(QFrame):
         self.layer_id = layer.id()
         self.setObjectName('featurePreview')
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 10)
-        layout.setSpacing(10)
-        title = QHBoxLayout()
-        heading = QLabel('Features Preview')
-        heading.setObjectName('previewTitle')
-        title.addWidget(heading, 1)
-        self.close_button = QPushButton('Close')
-        self.close_button.setToolTip('Hide Features Preview')
-        self.close_button.clicked.connect(parent.hide_nearby_preview)
-        title.addWidget(self.close_button)
-        layout.addLayout(title)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+        header, self.close_button = _preview_header(parent)
+        layout.addWidget(header)
+        layout.addStretch(1)
+        self.picture = QLabel()
+        self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.picture)
         self.message = QLabel('Select a feature to see its nearby features.')
         self.message.setObjectName('previewSecondary')
         self.message.setWordWrap(True)
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.message, 1)
+        self.message.setContentsMargins(24, 10, 24, 0)
+        layout.addWidget(self.message)
+        layout.addStretch(1)
         self.setMinimumWidth(264)
+        finish_buttons(self)
+        self.set_theme(parent.theme)
+
+    def set_theme(self, theme):
+        self.picture.setPixmap(toolbar_icon('nearby', THEMES[theme]['muted']).pixmap(24, 24))
+        _style_close_button(self.close_button, theme)
 
 
 class NearbyPreviewPanel(QFrame):
@@ -164,19 +190,46 @@ class NearbyPreviewPanel(QFrame):
         self.label_items = {}
         self.setObjectName('featurePreview')
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 10)
-        layout.setSpacing(10)
-        title = QHBoxLayout()
-        title.setSpacing(8)
-        heading = QLabel("Features Preview")
-        heading.setObjectName('previewTitle')
-        title.addWidget(heading, 1)
-        self.close_button = QPushButton("Close")
-        self.close_button.setToolTip("Hide Features Preview")
-        self.close_button.clicked.connect(parent.hide_nearby_preview)
-        title.addWidget(self.close_button)
-        layout.addLayout(title)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+        header, self.close_button = _preview_header(parent)
+        layout.addWidget(header)
+        label_row = QHBoxLayout()
+        label_row.setContentsMargins(12, 9, 12, 9)
+        label_row.setSpacing(8)
+        label_title = QLabel('Labels')
+        label_title.setObjectName('previewSecondary')
+        label_row.addWidget(label_title)
+        self.label_field = QComboBox()
+        self.label_field.addItem('No label', None)
+        for field in layer.fields():
+            self.label_field.addItem(field.name(), field.name())
+        saved_field = parent.preview_label_fields.get(layer.id())
+        saved_index = self.label_field.findData(saved_field) if saved_field else 0
+        self.label_field.setCurrentIndex(max(0, saved_index))
+        self.label_field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        label_row.addWidget(self.label_field, 1)
+        layout.addLayout(label_row)
+        self.canvas = QgsMapCanvas(self)
+        self.canvas.setFrameShape(QFrame.Shape.NoFrame)
+        self.canvas.setCanvasColor(QColor(THEMES[parent.theme]["surface"]))
+        if layer.crs().isValid():
+            self.canvas.setDestinationCrs(layer.crs())
+        self.canvas.setLayers([])
+        self.canvas.setMinimumSize(240, 180)
+        self.canvas.setToolTip("Drag to pan, scroll to zoom, or click a feature to select it")
+        self.map_tool = None
+        map_frame = QFrame()
+        map_frame.setObjectName('previewMapFrame')
+        map_layout = QVBoxLayout(map_frame)
+        map_layout.setContentsMargins(0, 1, 0, 1)
+        map_layout.addWidget(self.canvas)
+        layout.addWidget(map_frame, 1)
+        self.outside_band = QgsRubberBand(self.canvas, layer.geometryType())
+        self.nearby_band = QgsRubberBand(self.canvas, layer.geometryType())
+        self.selected_band = QgsRubberBand(self.canvas, layer.geometryType())
         legend = QHBoxLayout()
+        legend.setContentsMargins(12, 11, 12, 11)
         legend.setSpacing(6)
         self.outside_swatch = None
         self.outside_label = None
@@ -185,7 +238,7 @@ class NearbyPreviewPanel(QFrame):
                             ('Outside', 'previewOutsideSwatch')):
             marker = QLabel()
             marker.setObjectName(name)
-            marker.setFixedSize(8, 8)
+            marker.setFixedSize(11, 11)
             legend.addWidget(marker)
             caption = QLabel(label)
             caption.setObjectName('previewSecondary')
@@ -198,49 +251,28 @@ class NearbyPreviewPanel(QFrame):
                 marker.hide()
                 caption.hide()
             else:
-                legend.addSpacing(10)
-        legend.addStretch(1)
-        layout.addLayout(legend)
-        label_row = QHBoxLayout()
-        label_row.setSpacing(8)
-        label_title = QLabel('Labels')
-        label_title.setObjectName('previewSecondary')
-        label_row.addWidget(label_title)
-        self.label_field = QComboBox()
-        self.label_field.addItem('No label', None)
-        for field in layer.fields():
-            self.label_field.addItem(field.name(), field.name())
-        saved_field = parent.preview_label_fields.get(layer.id())
-        saved_index = self.label_field.findData(saved_field) if saved_field else 0
-        self.label_field.setCurrentIndex(max(0, saved_index))
-        label_row.addWidget(self.label_field, 1)
-        layout.addLayout(label_row)
-        self.canvas = QgsMapCanvas(self)
-        self.canvas.setCanvasColor(QColor(THEMES[parent.theme]["surface"]))
-        if layer.crs().isValid():
-            self.canvas.setDestinationCrs(layer.crs())
-        self.canvas.setLayers([])
-        self.canvas.setMinimumSize(240, 180)
-        self.canvas.setToolTip("Drag to pan, scroll to zoom, or click a feature to select it")
-        self.map_tool = None
-        map_frame = QFrame()
-        map_frame.setObjectName('previewMapFrame')
-        map_layout = QVBoxLayout(map_frame)
-        map_layout.setContentsMargins(1, 1, 1, 1)
-        map_layout.addWidget(self.canvas)
-        layout.addWidget(map_frame, 1)
-        self.outside_band = QgsRubberBand(self.canvas, layer.geometryType())
-        self.nearby_band = QgsRubberBand(self.canvas, layer.geometryType())
-        self.selected_band = QgsRubberBand(self.canvas, layer.geometryType())
-        self.message = QLabel()
+                legend.addSpacing(6)
+        self.message = ElidedLabel()
         self.message.setObjectName('previewSecondary')
-        self.message.setWordWrap(True)
-        layout.addWidget(self.message)
+        self.message.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        legend.addWidget(self.message, 1)
+        layout.addLayout(legend)
+        self.limit_note = QLabel('Map preview is limited; the table is unchanged.')
+        self.limit_note.setObjectName('previewSecondary')
+        self.limit_note.setWordWrap(True)
+        self.limit_note.setContentsMargins(12, 0, 12, 10)
+        self.limit_note.hide()
+        layout.addWidget(self.limit_note)
         self.label_field.currentIndexChanged.connect(lambda *args: self.update_labels())
         self._decoded_snapshot = {"selected": {}, "nearby": {}}
         self._label_placements = {}
         self._band_result_token = None
+        self.set_theme(parent.theme)
         self.update_snapshot(snapshot, nearby_count, extent, recenter, nearby_limited=self.nearby_limited)
+        finish_buttons(self)
+
+    def set_theme(self, theme):
+        _style_close_button(self.close_button, theme)
 
     def refresh_feature_bands(self, refresh=True):
         """Color selected, in-table nearby, and outside-table nearby features."""
@@ -256,7 +288,8 @@ class NearbyPreviewPanel(QFrame):
         else:
             table_ids = None
         self._band_result_token = (getattr(self.owner, "query_version", None), id(self.owner.result_ids))
-        outside_color = QColor(THEMES.get(self.owner.theme, THEMES["light"])["outside"])
+        colors = THEMES.get(self.owner.theme, THEMES["light"])
+        outside_color = QColor(colors["outside"])
         outside_fill = QColor(outside_color)
         outside_fill.setAlpha(45)
 
@@ -268,14 +301,14 @@ class NearbyPreviewPanel(QFrame):
         self.outside_band.setIconSize(8)
 
         self.nearby_band.reset(layer.geometryType())
-        self.nearby_band.setStrokeColor(QColor("#a7aea9"))
-        self.nearby_band.setFillColor(QColor(150, 160, 153, 35))
+        self.nearby_band.setStrokeColor(QColor(colors["border_hi"]))
+        self.nearby_band.setFillColor(QColor(colors["alt"]))
         self.nearby_band.setWidth(1)
         self.nearby_band.setIconSize(8)
 
         self.selected_band.reset(layer.geometryType())
-        self.selected_band.setStrokeColor(QColor("#26805b"))
-        self.selected_band.setFillColor(QColor(46, 125, 91, 55))
+        self.selected_band.setStrokeColor(QColor(colors["accent"]))
+        self.selected_band.setFillColor(QColor(colors["sel_bg"]))
         self.selected_band.setWidth(3)
         self.selected_band.setIconSize(10)
 
@@ -304,16 +337,10 @@ class NearbyPreviewPanel(QFrame):
         return bounds, selected_bounds, outside_count
 
     def update_message(self, outside_count=0):
-        if not self.nearby_count:
-            text = "No touching features found."
-        else:
-            count_text = "{}+".format(self.nearby_count) if self.nearby_limited else str(self.nearby_count)
-            text = "{} touching feature(s) found.".format(count_text)
-            if outside_count:
-                text += " ({} outside table)".format(outside_count)
-        if self.nearby_limited or self.snapshot["truncated"]:
-            text += " Map preview is limited; the table is unchanged."
-        self.message.setText(text)
+        count = "{}+".format(self.nearby_count) if self.nearby_limited else str(self.nearby_count)
+        self.message.setText(count + " touching" if self.nearby_count else "None touching")
+        self.outside_label.setText("Outside ({})".format(outside_count))
+        self.limit_note.setVisible(bool(self.nearby_limited or self.snapshot["truncated"]))
 
     def sync_label_fields(self):
         """Keep the Labels dropdown synchronized with the layer's current fields."""
