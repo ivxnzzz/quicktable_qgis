@@ -26,7 +26,7 @@
 
 QuickTable needs QGIS **3.44 or later in the 3.x series**. QGIS 4 is not supported. No extra Python packages are needed.
 
-To install from a ZIP instead, [build the package](#%EF%B8%8F-development), then choose **Install from ZIP** and select `quicktable_latest-3.10.zip`.
+To install from a ZIP instead, download `quicktable_latest-3.10.zip` from the [latest release](https://github.com/ivxnzzz/quicktable_qgis/releases/latest), then choose **Install from ZIP** and select it. Do not use the "Source code" files.
 
 ## 🚀 Quick start
 
