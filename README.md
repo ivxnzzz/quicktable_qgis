@@ -1,82 +1,125 @@
 # ⚡ QuickTable
 
-Search, filter and edit vector-layer attributes in QGIS—even tables without geometry.
+**A faster attribute table for QGIS.** Search, filter, edit and export vector-layer attributes in one window, even for tables without geometry.
 
-**Version 3.00** · QGIS 3.44+ (3.x) · By Iven Paul Rolloque
+**Version 3.00** · QGIS 3.44+ (3.x) · [Install](#-install) · [Quick start](#-quick-start) · [Report a bug](https://github.com/ivxnzzz/quicktable_qgis/issues) · [Buy me a coffee ☕](https://buymeacoffee.com/ivxnzzz)
 
-![QuickTable interface with attribute filters, column statistics, and Features Preview](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/quicktable-interface.png)
+![QuickTable main window with column statistics, edit mode and Features Preview turned on](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/quicktable-interface.png)
 
-_Sample data: Philippine PSGC boundaries from [altcoder/philippines-psgc-shapefiles](https://github.com/altcoder/philippines-psgc-shapefiles)._
+## ✨ What you can do
 
-## ✨ Features
-
-- **Find records:** Search all attributes, combine column conditions, and select multiple values within a filter.
-- **Save views:** Save and restore searches, column filters, sorting, and visible columns for a layer.
-- **Organize tables:** Sort by one or multiple columns (Shift-click headers), hide, resize and wrap columns; customize numeric display and browse by page.
-- **Preview features:** See selected and nearby features on an interactive map, inspect touching features, and label features using a layer field.
-- **Work with selections:** Keep table and QGIS selections in sync, lock the current selection while clicking or editing cells, freeze the **Selected features** list to inspect rows one by one, and jump to a feature's table row from the preview.
-- **Explore and clean data:** Preview case-sensitive or case-insensitive find-and-replace edits across writable text fields.
-- **Edit attributes:** Update cells, bulk edit, autofill values or number sequences, calculate fields with QGIS expressions, manage fields and delete features with undo/redo.
-- **Inspect and export:** View statistics across filtered results, copy rows and export CSV in the background.
-- **Make it yours:** Choose light/dark themes, fonts, text size and window pinning.
+| Task | How QuickTable helps |
+|---|---|
+| **Find records** | Search every attribute at once, filter by column, and match several values in one filter. |
+| **Save your setup** | Save and restore the search, filters, sorting and visible columns for each layer. |
+| **Edit in bulk** | Change cells, bulk edit, autofill, find and replace, or calculate with QGIS expressions. Undo works until you save. |
+| **See nearby features** | Select a feature to see it on a small map with the features that touch it. |
+| **Understand columns** | See distinct and missing values, histograms, top values and date ranges for your filtered results. |
+| **Export** | Copy rows for Excel or export CSV, using only the columns you can see. |
 
 ## 📦 Install
 
-**QuickTable is available as a stable release** in the [QGIS Plugin Repository](https://plugins.qgis.org/).
-
-1. Open **Plugins → Manage and Install Plugins**.
+1. In QGIS, open **Plugins → Manage and Install Plugins**.
 2. In **All**, search for **QuickTable**.
-3. Select it and click **Install Plugin**. If already installed, use **Upgrade Plugin** when available.
+3. Select it and click **Install Plugin**, or **Upgrade Plugin** if you already have it.
+4. Restart QGIS after updating.
 
-Prefer a ZIP? Build the package below, choose **Install from ZIP** and select `quicktable_latest-3.00.zip`.
+QuickTable needs QGIS **3.44 or later in the 3.x series**. QGIS 4 is not supported. No extra Python packages are needed.
 
-Restart QGIS after updating.
-
-Requires QGIS **3.44 or later in the 3.x series**. No extra Python packages are needed. QGIS 4 is not supported.
+To install from a ZIP instead, [build the package](#%EF%B8%8F-development), then choose **Install from ZIP** and select `quicktable_latest-3.00.zip`.
 
 ## 🚀 Quick start
 
-1. Open **QuickTable** from the Plugins menu or toolbar (or use the toolbar dropdown arrow / **Plugins → QuickTable** items: *Open All Features*, *Open Selected Features*, *Open Visible on Map*, *Open Edited and New*), then choose a vector layer.
-2. Type in **Search all attributes** (`Ctrl+F`), or click beneath a column name to filter. Click a column name to sort, or `Shift`-click additional headers for multi-column sorting.
-3. Select rows to select features in QGIS and click **Zoom to selected** whenever you want to zoom the map to them. Turn on **Lock selection** to click or edit cells without clearing your current selection, or use the **Scope** selector (**All features**, **Selected features** with optional **Freeze list**, **Visible on map**, or **Edited and new**).
-4. Enable **Edit mode** to change writable cells, or use **Bulk edit**, **Autofill**, **Find and replace**, and **Calculate**. Use `Ctrl+Z`/`Ctrl+Y` for undo/redo, `Ctrl+C` to copy rows, and `Ctrl+S` or **Save edits** to commit.
-5. Turn on **Statistics**, copy rows from the current page, or use **Export CSV** to export selected rows, the current page or all filtered results.
+1. **Open it** from the toolbar or the Plugins menu, then choose a layer. The arrow beside the toolbar button opens QuickTable with only the selected features, the features visible on the map, or your unsaved edits.
+2. **Narrow the list.** Type in **Search all attributes**, or use the **Filter** box under a column name.
+3. **Sort** by clicking a column name. `Shift`-click more names to sort by several columns.
+4. **Select rows** to select the same features in QGIS, then use the **Zoom to selected** icon to find them on the map.
+5. **Edit** by turning on **Edit mode** and double-clicking a cell. Click **Save edits** when you are done.
 
-### Filters and saved views
+| Shortcut | Action |
+|---|---|
+| `Ctrl+F` | Search |
+| `Ctrl+C` | Copy rows |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Ctrl+S` | Save edits |
 
-Click the filter area beneath a column heading to choose a condition: **Equals**, **Contains**, **Greater than**, **Less than**, **Between**, **Is empty**, or **Is not empty**. For **Equals**, check several values to match any of them. Filters on different columns are combined, and the search box narrows the results further. Search and contains filters match literal text, including `%` and `_`.
+## 🔎 Filter and save views
 
-Use **Saved filters** to save and restore the search, column filters, sort order, and hidden columns for the current layer. The same column menu offers text wrapping and numeric display formats; formatting changes the display only, not the stored values.
+| Pick values | Set a range |
+|---|---|
+| ![Column filter with two land use values checked](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/filter-values.png) | ![Number filter for values between 1500 and 2000](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/filter-between.png) |
 
-### Editing and data cleanup
+- **Conditions:** Equals, Contains, Greater than, Less than, Between, Is empty and Is not empty.
+- **Several values:** With **Equals**, check as many values as you need. A record matches if it has any of them.
+- **Several columns:** Filters on different columns are combined, and the search box narrows the results further.
+- **Literal text:** Search and Contains treat `%` and `_` as ordinary characters.
+- **Display options:** The same menu wraps long text and changes how numbers are shown. Stored values do not change.
 
-Enable **Edit mode** on a writable layer, then double-click a cell. **Bulk edit** changes one field for selected rows on the current page. **Autofill** works on selected rows or the current page and can set one value, generate a number sequence, repeat a list of values, or set NULL. Both tools show a preview before applying changes.
+Use **Saved filters** to keep a setup for later, and **Clear filters** to start again. Clearing keeps your map selection.
 
-**Find and replace** searches one or all writable text columns. Choose selected rows on the current page, all filtered results, or the entire layer; review the automatic preview before applying. Edits remain undoable until saved. Field management and feature deletion are also available when supported by the layer.
+## 🎯 Work with selections
 
-### Statistics and export
+![QuickTable showing only the selected features, with the list frozen](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/selected-features.png)
 
-Enable **Statistics** to summarize visible columns across all filtered results, rather than just the current page. Copy uses selected rows on the current page, or the whole page when no rows are selected. **Export CSV** offers selected rows on the current page, the current page, or all filtered results. Both use visible columns and protect spreadsheet cells from formula-like text; NULL and empty text export as blank cells.
+- **Choose what is listed:** All features, Selected features, Visible on map, or Edited and new.
+- **Freeze list** keeps the selected features listed while you click them one at a time.
+- **Lock selection** keeps the current selection while you click rows or edit cells.
+- **Multi-select** adds or removes rows with a click, without holding `Ctrl`.
 
-### Features Preview
+## ✏️ Edit attributes
 
-With **Features Preview** enabled, select a feature in the table or QGIS to show it in green alongside touching features in gray (or dashed amber when outside the current table or visible map). When nothing is selected, the sidebar asks you to select a feature. The preview does not filter the table.
+![Edit mode with three rows selected and one changed cell outlined](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/edit-mode.png)
 
-- **Navigate:** Drag to pan and use the mouse wheel to zoom. The map centers on a new selection while retaining its zoom level. Click a displayed feature to select it and bring its row into view, including on another page. Active table filters still apply, and **Visible on map** limits preview clicks to features currently in that view.
-- **Show labels:** Under **Labels**, choose a field such as a lot number. Labels appear on selected and touching features and follow each feature's shape.
-- **Hide or reopen:** Click **Close** on the sidebar, or use the **Features Preview** toolbar button.
+Turn on **Edit mode** to show the editing tools. Changed cells are outlined until you save them.
 
-Previews stop after 100+ touching features or 50,000 checked candidates and keep the table unchanged.
+| Tool | What it does | Works on |
+|---|---|---|
+| **Bulk edit** | Sets one field to the same value | Selected rows on the page |
+| **Autofill** | Repeats a value or list, counts up in steps, or sets NULL | Selected rows on the page, or the whole page |
+| **Find and replace** | Replaces text in one or all writable text columns | Selected rows, filtered results or the entire layer |
+| **Calculate** | Fills a field from a QGIS expression | Selected rows on the page, the whole page or all filtered results |
+| **Fields** | Adds or deletes fields, if the layer allows it | The whole layer |
 
-### 💡 Keep in mind
+Bulk edit, Autofill, Find and replace, and Calculate all show a preview before anything changes:
 
-- **NULL and blank text differ:** Right-click a writable cell to set NULL or empty text. Spaces are preserved.
-- **Discard edits affects the whole layer**, including pending edits made elsewhere in QGIS.
-- Large result sets stay paginated. Export all matches directly through **Export CSV**.
+| Find and replace | Calculate field |
+|---|---|
+| ![Find and replace with a before and after preview](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/find-and-replace.png) | ![Calculate field with an expression and a before and after preview](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/calculate-field.png) |
+| **Bulk edit** | **Autofill** |
+| ![Bulk edit with a before and after preview](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/bulk-edit.png) | ![Autofill set to a number sequence](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/autofill.png) |
+
+> [!IMPORTANT]
+> **Discard edits** affects the whole layer, including unsaved edits made elsewhere in QGIS.
+
+To set a cell to NULL or to empty text, right-click it while Edit mode is on. QuickTable treats the two as different values.
+
+## 🗺️ Features Preview
+
+Turn on **Features Preview**, then select a feature. It appears in green with the features that touch it. Touching features outside the current table or visible map have a dashed amber outline.
+
+- **Move around:** Drag to pan and scroll to zoom.
+- **Jump to a row:** Click a feature on the preview to select it and go to its row, even on another page.
+- **Show labels:** Choose a field under **Labels**, such as a lot number.
+
+The preview never filters the table. It stops after 100 touching features or 50,000 checked candidates.
+
+## 📊 Statistics and export
+
+Turn on **Statistics** to summarize each visible column across all filtered results, not only the current page.
+
+**Export CSV** can save the selected rows on the page, the whole page or all filtered results. **Copy rows** uses the selected rows on the page, or the whole page if nothing is selected. Both use only visible columns and protect spreadsheets from text that looks like a formula. NULL and empty text become blank cells.
+
+## 🌗 Light or dark
+
+![QuickTable main window in the dark theme](https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/quicktable-dark.png)
+
+Open **Settings** to change the theme, font and text size, or to keep QuickTable on top of other windows.
+
+<img src="https://raw.githubusercontent.com/ivxnzzz/quicktable_qgis/main/docs/images/settings.png" width="440" alt="Settings window with font, theme and window options">
 
 ## 🛠️ Development
 
-Run these commands from the repository root. Use **QGIS's Python environment** for the integration suite and package smoke test.
+Run these from the repository root. Use **QGIS's Python environment** for the integration suite and the package smoke test.
 
 ```sh
 python -m unittest discover -s tests -v
@@ -85,16 +128,14 @@ python tools/package_plugin.py
 python tools/smoke_package.py
 ```
 
-GitHub Actions runs `python3 tests/run_qgis_tests.py --skip-postgis` to exclude
-the live database test. Local runs keep it available: configure
-`QUICKTABLE_TEST_POSTGIS_URI` and set `QUICKTABLE_REQUIRE_POSTGIS=1` to require
-PostGIS verification against a disposable database.
+The build creates `dist/quicktable_latest-3.00.zip`. Automated checks have been run on **Windows with QGIS 3.44.12**. Linux and macOS are unverified.
 
-The build creates `dist/quicktable_latest-3.00.zip`. See the [remediation guide](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/remediation-guide.md) and [performance notes](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/performance.md) for validation details and limits.
+GitHub Actions runs `python3 tests/run_qgis_tests.py --skip-postgis`. To include the PostGIS test locally, set `QUICKTABLE_TEST_POSTGIS_URI` to a disposable database and `QUICKTABLE_REQUIRE_POSTGIS=1`.
 
-Automated checks have been run on **Windows with QGIS 3.44.12**. Linux and macOS remain unverified.
+See the [remediation guide](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/remediation-guide.md) and [performance notes](https://github.com/ivxnzzz/quicktable_qgis/blob/main/docs/performance.md) for validation details and limits.
 
-### Folder structure
+<details>
+<summary>Folder structure</summary>
 
 ```text
 quicktable_qgis/
@@ -105,7 +146,7 @@ quicktable_qgis/
 ├── quicktable/                  # Plugin implementation modules
 │   ├── __init__.py
 │   ├── layer_filter.py          # Plugin orchestration, toolbar scopes, and main dialog UI
-│   ├── compact_filters.py       # Column-header controls and cell text presentation
+│   ├── compact_filters.py       # Column headers, statistics strip, and cell presentation
 │   ├── filter_widgets.py        # Multi-select checkable Equals dropdown popup
 │   ├── filter_logic.py          # Filter expression builder (Qt/QGIS independent)
 │   ├── filter_utils.py          # Numeric conversions and spreadsheet serialization
@@ -118,12 +159,13 @@ quicktable_qgis/
 │   ├── dialogs.py               # Settings, field, bulk edit, find/replace, and autofill dialogs
 │   ├── tasks.py                 # Background QgsTask workers (query, stats, nearby, replace)
 │   ├── exporting.py             # Background CSV snapshot exporter
-│   └── themes.py                # Light/dark themes, stylesheets, and SVG/PNG icon helpers
+│   ├── themes.py                # Light/dark themes, stylesheets, and SVG/PNG icon helpers
+│   └── widgets.py               # Shared buttons, labels, preview tables, and dialog layout
 ├── icons/                       # Toolbar PNG and theme-aware SVG UI icons
 ├── docs/
 │   ├── performance.md           # Benchmarks, controls, and scale limits
 │   ├── remediation-guide.md     # Validation and hardening notes
-│   └── images/                  # Documentation screenshots
+│   └── images/                  # README images
 ├── tests/
 │   ├── run_qgis_tests.py        # Offscreen QGIS test runner
 │   ├── test_qgis_integration.py # End-to-end UI and workflow integration tests
@@ -139,10 +181,14 @@ quicktable_qgis/
     └── verify.yml               # Automated CI test and package workflow
 ```
 
+</details>
+
 ## 💬 Support & license
 
-Report bugs or request features through [GitHub Issues](https://github.com/ivxnzzz/quicktable_qgis/issues). Include your QGIS version, OS and steps to reproduce.
+Report bugs or request features through [GitHub Issues](https://github.com/ivxnzzz/quicktable_qgis/issues). Include your QGIS version, operating system and the steps to reproduce the problem.
 
 If QuickTable saves you time, you can [buy me a coffee ☕](https://buymeacoffee.com/ivxnzzz).
+
+Images are design previews with made-up sample data, so small details may differ from your window.
 
 © 2026 Iven Paul Rolloque · [GNU GPL v2 or later](LICENSE) · Distributed without warranty.
